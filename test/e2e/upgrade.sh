@@ -121,6 +121,12 @@ URL_HOST=$APP.$E2E_DOMAIN
 SPACE=e2e-up
 CLI=1
 WORK=$(mktemp -d)
+# E2E_FROM is installed by its own install.sh (the units it knows, armada-etcd
+# among them), read from its tag; this checkout's when the tag is not here.
+FROM_INSTALLER=$INSTALLER
+if git -C "$(dirname "$INSTALLER")" show "$E2E_FROM:install.sh" >"$WORK/install-from.sh" 2>/dev/null; then
+	FROM_INSTALLER=$WORK/install-from.sh
+fi
 LOAD_PID=
 STARTED=$(date +%s)
 BASE_ENV=
@@ -366,7 +372,7 @@ while [ "$i" -le "$N" ]; do
 		copy "$WORK/releases.tar" "$i" /root/e2e-releases.tar
 		on "$i" 'rm -rf /root/e2e-releases && mkdir -m 0700 /root/e2e-releases && tar -C /root/e2e-releases -xf /root/e2e-releases.tar && rm /root/e2e-releases.tar'
 	fi
-	on "$i" "ARMADA_VERSION=$E2E_FROM $BASE_ENV sh -s >/dev/null" <"$INSTALLER" || fail "install.sh $E2E_FROM on $(host "$i" 1)"
+	on "$i" "ARMADA_VERSION=$E2E_FROM $BASE_ENV sh -s >/dev/null" <"$FROM_INSTALLER" || fail "install.sh $E2E_FROM on $(host "$i" 1)"
 	on "$i" 'install -d -m 0700 /etc/armada /run/armada/secrets'
 	ok "$(host "$i" 1): $(on "$i" 'armadad version' | head -n 1)"
 	i=$((i + 1))
