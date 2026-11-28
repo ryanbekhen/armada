@@ -382,7 +382,11 @@ while [ "$i" -le "$SERVERS" ]; do
 	on "$i" "umask 077; echo $(q "ARMADA_SERVER_FLAGS=\"$FLAGS\"") > /etc/armada/server.env"
 	i=$((i + 1))
 done
-on 1 "armadad init --state $E2E_FROM_STATE --node-name $(host 1 1) --private-ip $(host 1 3) --network wireguard >/dev/null && systemctl enable --now -q armada-kv armada-server"
+# The store's unit on E2E_FROM: armada-etcd for a cluster built on etcd (the
+# move enables armada-kv), armada-kv otherwise.
+STORE_UNIT=armada-kv
+[ "$E2E_FROM_STATE" = etcd ] && STORE_UNIT=armada-etcd
+on 1 "armadad init --state $E2E_FROM_STATE --node-name $(host 1 1) --private-ip $(host 1 3) --network wireguard >/dev/null && systemctl enable --now -q $STORE_UNIT armada-server"
 wait_for 120 "control plane answers" voting 1
 i=2
 while [ "$i" -le "$N" ]; do
@@ -394,7 +398,7 @@ while [ "$i" -le "$N" ]; do
 	printf '%s\n' "$_tok" | on "$i" 'umask 077; cat > /run/armada/e2e.token'
 	_tok=
 	if [ "$i" -le "$SERVERS" ]; then
-		_args="--name $(host "$i" 1)" _unit="armada-kv armada-server"
+		_args="--name $(host "$i" 1)" _unit="$STORE_UNIT armada-server"
 	else
 		_args="--node-name $(host "$i" 1)" _unit=armada-agent
 	fi
