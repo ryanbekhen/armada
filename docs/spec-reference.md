@@ -167,6 +167,8 @@ image's entrypoint, `args` its default arguments.
 Up to 512 variables. A name is `[A-Za-z_][A-Za-z0-9_]*` and must not start
 with `ARMADA_`; `PORT` is reserved too, Armada sets it to `ingress.port`. Each entry has either `value` (at most 32 KiB) or
 `secretRef`, a key of a secret (see [Secret references](#secret-references)).
+`HOSTNAME` holds the container's host name unless `env` sets it (a server
+that reads it as its listen address, `HOSTNAME=0.0.0.0`, gets that value).
 
 Environment variables are visible to anyone with root on the node (in the
 container runtime's metadata). Prefer `secretFiles` for sensitive values.
