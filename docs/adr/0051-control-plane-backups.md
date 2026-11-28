@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-21
+- Amended by: [0057](0057-state-store-in-rust.md): the snapshot is armada-kv's (`kv.snapshot`, archive format 4), checked in a scratch armada-kv member; etcd's format 3 is refused since etcd left
 
 ## Context
 

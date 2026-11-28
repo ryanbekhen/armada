@@ -56,8 +56,6 @@ E2E_ACME_EMAIL=you@example.org sh test/e2e/cluster.sh hosts
 | `E2E_REBOOT` | `1` | `0` skips rebooting every machine at once |
 | `E2E_BRIDGE_GW` | read from each node | Container bridge address (each node has its own container subnet) |
 | `E2E_SERVER_FLAGS` | empty | Extra `armadad server` flags |
-| `E2E_STATE` | `kv` | Where the cluster keeps its state (ADR 0057): `kv`, armada-kv, as `armadad init` makes it, or `etcd` (`armadad init --state etcd`), the store of clusters not moved yet |
-| `E2E_STATE_MOVE` | `off` | With `E2E_STATE=etcd` only: the state's move to armada-kv. `off` keeps it in etcd for the run, `now` moves it right after the cluster forms so every scenario runs on armada-kv, `auto` leaves it to the leader (ten minutes in) |
 
 The script stops at the first failure and prints `armada server list`,
 `armada cluster status`, and `armada app list -A`. A full run on four small machines takes about 10 minutes
@@ -83,7 +81,7 @@ E2E_ONLY=isolation,rollout ARMADA_BIN=... sh test/e2e/cluster.sh hosts
 | `load` | 5 (steady load) | the path from clients to the nodes |
 | `rollout` | 5 (rolling update and rollback) | rollouts, readiness, draining, the proxy's live updates |
 | `agent-restart` | 5 (agent restart) | the agent, adopting containers and a running proxy, certificates, armada-dns outliving armadad, log history search |
-| `failover` | 6 | the control plane, its store (armada-kv, or etcd), elections |
+| `failover` | 6 | the control plane, its store (armada-kv), elections |
 | `node-loss` | 7 | self-healing, rebalancing |
 | `backup` | 8 | `armadad backup` |
 | `placement` | 9 | labels, restricted nodes, scheduling |
@@ -108,10 +106,9 @@ A release runs every scenario.
 ## What it checks
 
 1. `armadad doctor` passes on every machine; the cluster forms with three
-   voting servers and every node ready. Every server runs the member of
-   the cluster's store alone (`armada-kv` with `kv/kv.db` in its data
-   directory, or `armada-etcd` with `etcd/` for `E2E_STATE=etcd`), and
-   again after the reboot. Every machine has `armada-node` in
+   voting servers and every node ready. Every server runs its armada-kv
+   member (`armada-kv` with `kv/kv.db` in its data directory, nothing of
+   etcd's), and again after the reboot. Every machine has `armada-node` in
    its runtime pack, its agent's journal shows `armada-node applies the
    cluster network`, and doctor's network checks pass. Every container
    record on every machine names crun, runc left no state, and doctor's
@@ -238,9 +235,8 @@ A release runs every scenario.
 ## Servers' units
 
 A server machine runs three units (ADR 0055, ADR 0057): its member of
-the state (`armada-kv`, or `armada-etcd` on a cluster made with
-`--state etcd`), `armada-server`, and `armada-agent`, which
-`armada-server.service` wants. `cluster.sh` installs all five units on
+the state (`armada-kv`), `armada-server`, and `armada-agent`, which
+`armada-server.service` wants. `cluster.sh` installs all four units on
 every machine and restarts,
 stops, and reads the journal of `armada-agent` wherever a scenario is about
 the node's agent, servers included, so it tests a release whose server
@@ -260,11 +256,12 @@ E2E_ACME_EMAIL=you@example.org sh test/e2e/upgrade.sh hosts
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `E2E_FROM` | `v0.1.0-alpha.44` | Release the cluster is built on (installed with `install.sh`) |
+| `E2E_FROM` | `v0.1.0-beta.4` | Release the cluster is built on (installed with `install.sh`); upgrades into the releases after it come only from v0.1.0-beta.3 or beta.4 on a cluster whose state moved to armada-kv |
+| `E2E_FROM_STATE` | `kv` | Where the cluster built on `E2E_FROM` starts its state: `kv` (`E2E_FROM`'s default), or `etcd` (`armadad init --state etcd`), moved to armada-kv on `E2E_FROM` (`armada cluster update --state-move now`) before the upgrade, which then also checks that `armadad kv` removed `etcd.moved/` and `armada-etcd.service` |
 | `E2E_TO` | required | Release to upgrade to |
 | `E2E_RELEASES` | empty (GitHub) | Local directory laid out as the release downloads (`TAG/armada_<version>_linux_<arch>.tar.gz`, `TAG/checksums.txt`, and the signature bundle), holding `E2E_FROM` and `E2E_TO`; copied to every machine and used through `ARMADA_DOWNLOAD_BASE=file://` by both `install.sh` and `armadad upgrade` |
-| `E2E_ETCDCTL` | required | Linux `etcdctl` for the first machine's architecture, from the etcd release archive the runtime pack pins (`pack/lock.json`); reads the keyspace and the member IDs with the member's certificate |
-| `E2E_ONLY`, `E2E_LIST` | | As for `cluster.sh`: the scenarios are `upgrade` (always run) and `move` |
+| `E2E_ETCDCTL` | required | Linux `etcdctl` (v3.5 or later, from an etcd release archive) for the first machine's architecture; reads the keyspace and the member IDs from armada-kv through the etcd API it serves, with the member's certificate |
+| `E2E_ONLY`, `E2E_LIST` | | As for `cluster.sh`: the one scenario is `upgrade` |
 | `E2E_ACME_CA`, `E2E_SSH_OPTS`, `E2E_SUDO` | | As for `cluster.sh` |
 
 What it checks:
@@ -275,7 +272,10 @@ What it checks:
    its own an internal HTTP app, an internal TCP echo server that only the
    prober app may reach, the prober (five replicas, counting
    what both answer through each node's resolver and proxy), an app with a
-   volume holding a file, and a job that runs every minute.
+   volume holding a file, and a job that runs every minute. With
+   `E2E_FROM_STATE=etcd` its state then moves to armada-kv on `E2E_FROM`:
+   every server ends with `kv/`, `etcd.moved/`, and the unit
+   `armada-etcd.service` left by the move.
 2. `upgrade`: once no machine has a container runc created left (their
    records name no runtime; `E2E_FROM` moves them to crun and `E2E_TO`
    carries no runc, ADR 0056), with requests round robin over every
@@ -285,25 +285,20 @@ What it checks:
    ready. Afterwards no machine has a container or a state directory of
    runc's (`/run/armada/shim/*/runc/*`). Every
    public request returns 200 and no internal one fails; armada-node's
-   image records keep the time each image was pulled; every etcd member ID
+   image records keep the time each image was pulled; every member ID
    is the same; and the keyspace is the same but for `servers/`, events,
    the commit and audit counters, the job's record, runs, and attempts,
    nodes' last seen and agent version, and what replica reports change
    (each replica's container, address, readiness, and restarts). The volume keeps its file, no run of the job failed, it runs
-   on, servers run `armada-etcd`, `armada-server`, and `armada-agent`,
-   nodes `armada-agent`, and `armadad doctor` passes.
-   When `E2E_TO` moves the state to armada-kv (ADR 0057), the move is
-   held (`armada cluster update --state-move off`) as soon as every server
-   runs it, and the keyspace comparison leaves out the move's
-   `meta/state-move*` records.
-3. `move` (when `E2E_TO` has armada-kv): under the same load,
-   `armada cluster update --state-move now`, then `armada cluster status`
-   shows the state in armada-kv within ten minutes, every server votes and
-   every node is ready; every public request returns 200 and no internal
-   one fails; the keyspace, read from armada-kv, is the same as before but
-   for what the upgrade check leaves out, with one member per server; the
-   volume keeps its file and the job runs on; every server runs
-   `armada-kv`, `armada-server`, and `armada-agent`, with `armada-etcd`
-   disabled, `kv/` and `etcd.moved/` in its data directory and no
-   `kv.moving/`; `StateMoved` is recorded; `armadad backup` takes
-   `kv.snapshot`; and `armadad doctor` passes.
+   on, servers run `armada-kv`, `armada-server`, and `armada-agent`,
+   nodes `armada-agent`; no server keeps `etcd/`, `etcd.moved/`, or
+   `armada-etcd.service` (ADR 0057); `armadad backup` takes
+   `kv.snapshot`; and `armadad doctor` passes. The keyspace comparison
+   leaves out the `meta/state-move*` records a move on `E2E_FROM` left.
+
+A server still on etcd is refused by the release after v0.1.0-beta.4
+(`armadad server`, `armadad kv`, doctor, the installer): to see it, build
+a cluster on v0.1.0-beta.4 with `armadad init --state etcd`, hold its
+move (`armada cluster update --state-move off`), and run the installer of
+the release under test on a server; it must refuse with the message to
+upgrade to v0.1.0-beta.4 and let the state move first.

@@ -1,6 +1,6 @@
 # 0055. One Rust workspace, two binaries, etcd as a unit
 
-- Status: Accepted
+- Status: Accepted; etcd as a unit (`armadad etcd`, `armada-etcd.service`, etcd and etcdutl in the runtime pack) superseded by [0057](0057-state-store-in-rust.md): armada-kv runs as `armada-kv.service`, and etcd left in the release after v0.1.0-beta.4
 - Date: 2026-11-24
 
 ## Context

@@ -51,23 +51,17 @@ rules above:
 Not stable: anything named experimental in its documentation, and
 behaviour the documentation does not describe.
 
-New clusters keep their state in armada-kv (ADR 0057): `armadad init`
-defaults to `--state kv`. `armadad init --state etcd` is deprecated: it
-still makes a cluster on etcd in this release, which then moves to
-armada-kv by itself, and goes away with etcd in the next release, as do
-`armadad etcd` and `armada-etcd.service`.
-
-The move to armada-kv (ADR 0057) changes the data directory once: `etcd/`
-becomes `etcd.moved/` and `kv/` the server's member, `armada-kv` runs in
-place of `armada-etcd`, and `armada-server.service` wants both. Backups of
-a cluster on armada-kv are format 4 (`kv.snapshot`, the manifest's
-`"state": "kv"`); releases before armada-kv refuse them, and this one
-restores both formats. etcd's backups stay format 3. The release after the
-move removes etcd: upgrade into it only once the state moved.
+Clusters keep their state in armada-kv (ADR 0057). The move from etcd in
+v0.1.0-beta.3 and beta.4 changed the data directory once: `etcd/` became
+`etcd.moved/` and `kv/` the server's member, which this release's
+`armadad kv` removes, with `armada-etcd.service`. Backups are format 4
+(`kv.snapshot`, the manifest's `"state": "kv"`); etcd's format 3 is
+refused (restore it with v0.1.0-beta.4).
 
 Ports 7445 and 7446 (armada-kv's) joined the ports an internal TCP app may
 not use: an app spec with either is refused, and a node leaves either out of
-its proxy.
+its proxy. 2379 and 2380 (etcd's) stay refused as well through this
+release.
 
 ## Versions side by side
 
@@ -115,11 +109,11 @@ A cluster is upgraded one machine at a time, so versions mix for a while
   back is the backup taken before the upgrade (`armadad backup`, or the
   scheduled one in the bucket).
 - Where an upgrade starts. This release accepts upgrades only from
-  v0.1.0-alpha.44, the last alpha. A machine on an older release upgrades
-  to v0.1.0-alpha.44 first (`sudo armadad upgrade --version
-  v0.1.0-alpha.44`), and a node still on the containerd runtime moves to
-  the supervisor runtime there, before it takes this release
-  ([operations guide](operations.md#where-an-upgrade-starts)).
+  v0.1.0-beta.3 or v0.1.0-beta.4, on a cluster whose state moved from
+  etcd to armada-kv there. A machine on an older release upgrades to
+  v0.1.0-beta.4 first (`sudo armadad upgrade --version v0.1.0-beta.4`),
+  and the cluster's state moves there, before any machine takes this
+  release ([operations guide](operations.md#where-an-upgrade-starts)).
 
 ## Deprecation
 
@@ -137,18 +131,26 @@ When something stable has to go:
 A security fix may break something sooner, when keeping it would leave
 clusters exposed; its release notes say so and why.
 
-Deprecated:
-
-- **`armadad init --state etcd`**, **`armadad etcd`**, and
-  **`armada-etcd.service`** ([ADR 0057](adr/0057-state-store-in-rust.md)):
-  new clusters keep their state in armada-kv, the default of `armadad
-  init`. `--state etcd` still makes a cluster on etcd in this release and
-  warns on standard error; such a cluster, and every cluster upgraded into
-  this release, moves to armada-kv by itself ([operations
-  guide](operations.md#moving-the-state-to-armada-kv)). The next release
-  has no etcd: upgrade into it only once the state moved.
+Deprecated: nothing at the moment.
 
 Removed:
+
+- **etcd** ([ADR 0057](adr/0057-state-store-in-rust.md)), deprecated in
+  v0.1.0-beta.3: `armadad etcd`, `armada-etcd.service`, etcd and etcdutl
+  in the runtime pack, `armadad init --state etcd` (`--state` is hidden
+  and takes only `kv`, kept for scripts that pass it), backups of format 3
+  (`etcd.snapshot`), and the move from etcd: `armada cluster update
+  --state-move`, the state lines of `armada cluster status`, the
+  `StateMoveStarted`, `StateMoved`, and `StateMoveFailed` events (and the
+  alert reason), and the `armada_state_store` and
+  `armada_state_move_failures` metrics (their API fields are reserved).
+  Let the state move to armada-kv on v0.1.0-beta.4 before upgrading
+  ([operations guide](operations.md#where-an-upgrade-starts)): on a server
+  still on etcd, `armadad server`, `armadad kv`, the state commands,
+  `armadad upgrade`, and the installer refuse to run and `armadad doctor`
+  fails, each saying to upgrade it to v0.1.0-beta.4 first; a server of
+  this release cannot join a cluster still on etcd. A node-only machine
+  is not affected.
 
 - **runc in the runtime pack** ([ADR 0056](adr/0056-crun.md)),
   deprecated in v0.1.0-alpha.44, which moves every container runc
@@ -183,8 +185,7 @@ Removed:
   `--secrets-dir`, `--internal-dns`, and `--etcd-member`: the server
   refuses to start with any of them, so remove them from
   `/etc/armada/server.env` before upgrading. The agent's flags belong in
-  `/etc/armada/agent.env` (`ARMADA_AGENT_FLAGS`), and etcd always runs as
-  `armada-etcd.service`.
+  `/etc/armada/agent.env` (`ARMADA_AGENT_FLAGS`).
 
 ## Platforms
 

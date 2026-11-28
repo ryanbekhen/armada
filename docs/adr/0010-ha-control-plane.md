@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-31
+- Amended by: [0057](0057-state-store-in-rust.md): the members are armada-kv's (ports 7445 and 7446) in place of etcd's, with the same identity, learners, promotion, and election; etcd left in the release after v0.1.0-beta.4
 
 ## Context
 

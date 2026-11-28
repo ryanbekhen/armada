@@ -61,8 +61,7 @@ on a maintainer's machine.
    - GitHub build provenance attestations for the archives and checksums.
    Every archive carries `THIRD_PARTY_NOTICES.md`, `third_party/licenses/`,
    and `licenses/rust/` (each crate's license files, `make rust-licenses`);
-   the full Linux archives also `licenses/runtime/` (the license files of
-   the Go modules the pack's etcd and etcdutl link, and crun's `COPYING`
+   the full Linux archives also `licenses/runtime/` (crun's `COPYING`
    and `COPYING.libcrun` in `crun@<version>/`, `make runtime-licenses`)
    and `licenses/runtime/SOURCES.txt`, which names the sources asset and
    every file in it; the archives carry no source, so installs and
@@ -181,7 +180,7 @@ gh attestation verify armada_${VERSION#v}_linux_amd64.tar.gz --repo ryanbekhen/a
   in `Cargo.lock` (builds use `--locked`); `cargo deny check advisories`
   checks them against RustSec's advisories on every change of code.
 - The HAProxy system image is pinned by digest in the code.
-- The bundled runtime binaries (crun, CNI plugins, tini, etcd)
+- The bundled runtime binaries (crun, CNI plugins, tini)
   are pinned by version and SHA-256 in `pack/lock.json`; `make
   runtime-bundle` downloads them over HTTPS only and refuses any checksum
   mismatch. Dependabot and `cargo deny` do not see them, so the
@@ -193,7 +192,7 @@ gh attestation verify armada_${VERSION#v}_linux_amd64.tar.gz --repo ryanbekhen/a
   the latest stable release of the GitHub repository its URL names, and
   looks up the advisories known for the pinned version: the repository's
   GitHub security advisories for every program, and OSV for the Go
-  programs (the CNI plugins, etcd): their own module, every module
+  programs (the CNI plugins): their own module, every module
   their build information names, and the Go release they were built with
   (read from the pinned binaries, downloaded and checked as `make
   runtime-bundle` does, never run). It splits the advisories into those
@@ -218,12 +217,10 @@ gh attestation verify armada_${VERSION#v}_linux_amd64.tar.gz --repo ryanbekhen/a
    against the maintainers' published keys; for crun also compare with the
    release's `CHECKSUMS` (crun: the `-disable-systemd` programs, ADR
    0056), for the CNI plugins with the `.sha256` and `.sha512` files on the GitHub
-   release, for etcd with its `SHA256SUMS`.
+   release.
 3. Record the version, the URL, and both SHA-256 values in
-   `pack/lock.json` (for etcd also the paths inside its archive, and the
-   go.sum hash of `go.etcd.io/etcd/api/v3` at the new version as
-   `apiModule.h1`, from `https://sum.golang.org/lookup/go.etcd.io/etcd/api/v3@vVERSION`),
-   and the version in `THIRD_PARTY_NOTICES.md`'s table: `cargo test -p
+   `pack/lock.json` (for the CNI plugins also the paths inside their
+   archive), and the version in `THIRD_PARTY_NOTICES.md`'s table: `cargo test -p
    armada-pack` checks the pins and the notices. For crun (GPL, ADR 0056)
    also pin its source in `sources`: the release's source tarball (with
    the paths of `COPYING` and `COPYING.libcrun` in it) and the build files
@@ -255,10 +252,8 @@ gh attestation verify armada_${VERSION#v}_linux_amd64.tar.gz --repo ryanbekhen/a
    `third_party/licenses/`; `make runtime-sources` collects them. A
    program under the GPL ships only with its complete corresponding
    source, and only as a process of its own (never linked).
-4. For etcd, `make runtime-licenses` (the new release's modules into
-   `build/licenses-runtime`; it fails on a module without a license file)
-   and `make proto-rust` (etcd's protos vendored again from the new API
-   module; review the diff of `proto/`).
+4. For crun, `make runtime-licenses` (its license texts into
+   `build/licenses-runtime`) and `make runtime-sources`.
 5. `make build-bundle` (it runs `make runtime-bundle` first), then run the
    end-to-end test on Linux machines ([test/e2e](../test/e2e/README.md):
    every node runs the supervisor runtime through armada-node) and the

@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-10-31
 - Amended by: [0010](0010-ha-control-plane.md) (member identity, listen address)
+- Superseded by: [0057](0057-state-store-in-rust.md): the state lives in armada-kv, Armada's own store serving the subset of etcd's API this ADR relies on; etcd left in the release after v0.1.0-beta.4
 
 ## Context
 
