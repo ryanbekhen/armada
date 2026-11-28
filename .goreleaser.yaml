@@ -4,8 +4,7 @@ version: 2
 project_name: armada
 
 # armada-pack (pack/) builds the
-# runtime pack from pack/lock.json and collects the license files of the
-# Go modules the pack's etcd programs link and crun's license texts
+# runtime pack from pack/lock.json and collects crun's license texts
 # (licenses/runtime), and the runtime pack's sources: crun's complete
 # corresponding source and the source of the libraries its static
 # programs link (ADR 0056), one asset for every architecture

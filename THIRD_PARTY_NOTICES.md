@@ -17,8 +17,8 @@ its own, `armada_<version>_runtime-sources.tar.gz` (below).
 The `armada` and `armadad` binaries are Rust programs (ADR 0055; their
 crates are listed from "armada-node" on). Parts of their code are derived
 from other projects' code, listed with the crate that holds it
-(armada-spec, armada-store, armada-client below). The Go programs releases
-carry are etcd's (below), with the license files of the modules they link.
+(armada-spec, armada-store, armada-client below). The only Go programs
+releases carry are the CNI plugins of the runtime pack (below).
 
 ## The runtime pack
 
@@ -31,21 +31,10 @@ SHA-256, and `armada-pack` (`pack/`, below) builds the pack from it.
 | crun | 1.31 | GPL-2.0-or-later | <https://github.com/containers/crun/tree/1.31>, and in every release's sources asset (`source/runtime/crun-1.31/`) |
 | cni-plugins | 1.10.0 | Apache-2.0 | <https://github.com/containernetworking/plugins/tree/v1.10.0> |
 | tini | 0.19.0 | MIT ([text](third_party/licenses/MIT-tini.txt)) | <https://github.com/krallin/tini/tree/v0.19.0> |
-| etcd | 3.7.4 | Apache-2.0 | <https://github.com/etcd-io/etcd/tree/v3.7.4> |
 
-From etcd's release the pack takes `etcd` and `etcdutl` (ADR 0055). They
-are Go programs, linked statically by etcd's release build with the Go
-standard library (BSD-3-Clause, [text](third_party/licenses/BSD-3-Clause-Go.txt))
-and Go modules under Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, and ISC,
-which each program names in its build information (`go version -m`
-prints it). Release archives carry the license and notice files of every
-one of those modules in `licenses/runtime/`, one directory per module and
-version, with `MODULES.txt` naming the program that links each:
-`make runtime-licenses` (`armada-pack licenses`) reads the module list
-from both architectures' programs, takes each module from the Go module
-proxy, and checks it against the go.sum hash the program records. etcd's
-own modules (`go.etcd.io/etcd/...`, built from its repository) are under
-its license above.
+The pack carries no etcd since the release after v0.1.0-beta.4: the
+control plane keeps its state in armada-kv, Armada's own store (ADR 0057,
+below).
 
 ### crun
 
@@ -155,7 +144,7 @@ libocispec (crun's `libocispec/`, under its own license with a special
 exception for the parser it generates) and BLAKE3 (`src/libcrun/blake3`,
 CC0-1.0 or Apache-2.0); the nixpkgs revision is at
 <https://github.com/NixOS/nixpkgs/tree/1d060086d60cb76a40cf37109f979d88a5bd6396>.
-etcd, etcdutl, and the CNI
+The CNI
 plugins are pure Go programs (`CGO_ENABLED=0` in their build information)
 and link no C library.
 
@@ -333,9 +322,10 @@ It also holds code derived from these projects:
 
 ## armada-store
 
-`armada-store` (`store/`, Apache-2.0) keeps the cluster state in etcd
-(ADR 0055): the client of an etcd member, the transactions, every
-record, and the election and lock recipes. `armadad` links it; besides armada-proto, armada-spec, armada-pki, armada-secrets, ring,
+`armada-store` (`store/`, Apache-2.0) keeps the cluster state in
+armada-kv through the subset of etcd's v3 API it serves (ADR 0057): the
+client of a member, the transactions, every record, and the election and
+lock recipes. `armadad` links it; besides armada-proto, armada-spec, armada-pki, armada-secrets, ring,
 rustls, rustls-pki-types, serde, serde_json, tokio, tokio-stream, and
 tonic (above), it is built with these crates:
 

@@ -3,7 +3,7 @@
 //!
 //! When bumping a version: verify the upstream signature first (crun
 //! and tini publish GPG signatures; crun and the CNI plugins publish
-//! checksums with the release, etcd SHA256SUMS), then record the SHA-256
+//! checksums with the release), then record the SHA-256
 //! of both architectures. The hash, not the URL, is what the pack trusts.
 //!
 //! A program under the GPL (crun, ADR 0056) runs only as a process of its
@@ -51,14 +51,6 @@ pub struct Artifact {
     /// file itself, named after the artifact.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
-    /// Release archives carry the license files of the Go modules this
-    /// artifact's programs link (`armada-pack licenses`).
-    #[serde(default, rename = "moduleLicenses")]
-    pub module_licenses: bool,
-    /// etcd's API module at the artifact's version, whose protos
-    /// armada-proto is generated from (`armada-pack etcd-api`).
-    #[serde(default, rename = "apiModule")]
-    pub api_module: Option<Module>,
     /// The artifact's license, an SPDX expression; required with sources.
     #[serde(default)]
     pub license: String,
@@ -156,14 +148,6 @@ pub struct Source {
     /// names in the artifact's license directory (`<name>@<version>/`).
     #[serde(default)]
     pub licenses: BTreeMap<String, String>,
-}
-
-/// A Go module pinned by its go.sum hash (h1).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Module {
-    pub path: String,
-    pub h1: String,
 }
 
 impl Lock {

@@ -32,7 +32,7 @@ pub fn root() -> Tree {
         .flag(Flag::bool("verbose", Some('v'), false, "debug logging"));
     let i_root_agent = t.add(0, n);
     let mut n = Node::new("backup -o FILE", "Back up the control plane (state, keys, certificates)")
-        .long("Writes a consistent backup of the control plane: a snapshot of the state\n(etcd's, or armada-kv's on a server whose state is there, ADR 0057), the\nsecrets master key, the cluster CA, the server certificate, ACME\ncertificates, and this node's agent identity. Safe to run while the\nserver is running.\n\nThe archive contains the CA key and the master key in plaintext. It is\ncreated with mode 0600; encrypt it before it leaves the machine, e.g.\n\n  armadad backup -o - | age -r age1... > armada-$(date +%F).tar.gz.age\n\nTo have the leader back the control plane up to a bucket on a schedule\ninstead, see armada cluster update --backup-url (ADR 0051); armadad backup\nlist shows what the bucket holds.")
+        .long("Writes a consistent backup of the control plane: a snapshot of the state\n(armada-kv's, ADR 0057), the secrets master key, the cluster CA, the server\ncertificate, ACME certificates, and this node's agent identity. Safe to run\nwhile the server is running.\n\nThe archive contains the CA key and the master key in plaintext. It is\ncreated with mode 0600; encrypt it before it leaves the machine, e.g.\n\n  armadad backup -o - | age -r age1... > armada-$(date +%F).tar.gz.age\n\nTo have the leader back the control plane up to a bucket on a schedule\ninstead, see armada cluster update --backup-url (ADR 0051); armadad backup\nlist shows what the bucket holds.")
         .example("  sudo armadad backup -o cp-$(date +%F).tar     # the control plane, on a server\n  sudo armadad backup list --backup-url url.txt --backup-key key.txt")
         .args(Args::No)
         .run(commands::backup::run)
@@ -78,18 +78,9 @@ pub fn root() -> Tree {
         .args(Args::No)
         .run(commands::endpoint::show);
     let i_root_endpoint_show = t.add(i_root_endpoint, n);
-    let mut n = Node::new("etcd", "Run this server's etcd member from the runtime pack (started by systemd)")
-        .long("etcd runs this server's etcd member with the etcd program of the runtime pack.\nsystemd starts it as armada-etcd.service on every server machine. It works the\nmember out as the server does (name, data, addresses, certificate), writes etcd's\nconfiguration file (etcd/etcd.yaml, 0600) beside it, and replaces itself with\netcd. It refuses while another process holds the member. Flags it does not know\n(the server's, from ARMADA_SERVER_FLAGS) are ignored.")
-        .example("  sudo systemctl status armada-etcd                 # started by systemd on server machines\n  sudo armadad etcd --bin-dir /opt/etcd-v3.7.4       # a build without the runtime pack")
-        .args(Args::No)
-        .run(commands::etcd::run)
-        .flag(Flag::string("bin-dir", None, "", "use the etcd program in this directory (builds without the runtime pack)"))
-        .flag(Flag::string("data-dir", None, "/var/lib/armada", "Armada data directory"));
-    n.unknown_flags = true;
-    let i_root_etcd = t.add(0, n);
     let mut n = Node::new("kv", "Run this server's armada-kv member (started by systemd)")
-        .long("kv runs this server's member of armada-kv, Armada's own store of the control\nplane's state (ADR 0057), on a cluster made with `armadad init` or whose state\nmoved there from etcd. systemd starts it as armada-kv.service on such a cluster's\nservers. It works the member\nout as the server does (name, data in kv/, addresses, certificate), listens on the\nserver's private IP only (7445 for the store's API, 7446 for the other members),\nTLS 1.3 with the cluster's member certificates on both, and stops in order on\nSIGTERM. It refuses while another process holds the member. On a server whose\nstate is in etcd it exits at once (status 78) and armada-kv.service stays stopped.\nFlags it does not know (the server's, from ARMADA_SERVER_FLAGS) are ignored.")
-        .example("  sudo systemctl enable --now armada-kv armada-server   # a server of a cluster on armada-kv\n  sudo systemctl status armada-kv\n  sudo armadad kv --data-dir /var/lib/armada            # in the foreground")
+        .long("kv runs this server's member of armada-kv, Armada's own store of the control\nplane's state (ADR 0057). systemd starts it as armada-kv.service on every server\nmachine. It works the member out as the server does (name, data in kv/,\naddresses, certificate), listens on the server's private IP only (7445 for the\nstore's API, 7446 for the other members), TLS 1.3 with the cluster's member\ncertificates on both, and stops in order on SIGTERM. It refuses while another\nprocess holds the member. On a server whose state moved from etcd it first\nremoves etcd.moved/ and armada-etcd.service. A server still on etcd, which this\nrelease does not run, is refused (status 78, armada-kv.service stays stopped).\nFlags it does not know (the server's, from ARMADA_SERVER_FLAGS) are ignored.")
+        .example("  sudo systemctl enable --now armada-kv armada-server   # after init or server join\n  sudo systemctl status armada-kv\n  sudo armadad kv --data-dir /var/lib/armada            # in the foreground")
         .args(Args::No)
         .run(commands::kv::run)
         .flag(Flag::string("data-dir", None, "/var/lib/armada", "Armada data directory"));
@@ -110,7 +101,7 @@ pub fn root() -> Tree {
         .flag(Flag::int("port", None, 7443, "control plane port on the private IP"))
         .flag(Flag::string("private-ip", None, "", "this node's private IP (default: the only private IPv4 address; not with --network mesh)"))
         .flag(Flag::string("runtime", None, "supervisor", "container runtime: supervisor, the only one (ADR 0046); kept for scripts that pass it"))
-        .flag(Flag::string("state", None, "kv", "where the control plane keeps its state: kv for armada-kv, Armada's own store (ADR 0057), or etcd (deprecated: it goes away in the next release, and the cluster moves to armada-kv by itself); set once"))
+        .flag(Flag::string("state", None, "kv", "where the control plane keeps its state: kv, armada-kv (ADR 0057), the only store; kept for scripts that pass it").hide())
         .flag(Flag::string("user-name", None, "", "name of the first user, who gets cluster-admin (default: the user running it)"));
     let i_root_init = t.add(0, n);
     let mut n = Node::new("join ADDR --ca-hash sha256:HEX", "Join this machine to a cluster as a node")
@@ -131,7 +122,7 @@ pub fn root() -> Tree {
     n.required = vec!["ca-hash"];
     let i_root_join = t.add(0, n);
     let mut n = Node::new("restore FILE | --backup-url FILE --backup-key FILE [--snapshot ID|latest]", "Restore the control plane from a backup")
-        .long("Restores a backup made with 'armadad backup' into an empty data directory\n(\"-\" reads the archive from stdin). The archive is verified completely\nbefore anything is written to the data directory. Stop any other control\nplane of this cluster first: two servers must never run at the same time.\n\nWith --backup-url and --backup-key, the backup comes from the bucket the\ncontrol plane backs itself up to (armada cluster update --backup-url, ADR 0051)\ninstead of an archive: --snapshot names one (armadad backup list), latest by\ndefault. Both flags take a file (mode 0600) holding the URL or the key, or\n- for stdin (one of them). The snapshot is checked exactly like an archive.\n\nThe state goes back into the store it was taken from: etcd's member, or a\nnew armada-kv store of this server alone (ADR 0057).")
+        .long("Restores a backup made with 'armadad backup' into an empty data directory\n(\"-\" reads the archive from stdin). The archive is verified completely\nbefore anything is written to the data directory. Stop any other control\nplane of this cluster first: two servers must never run at the same time.\n\nWith --backup-url and --backup-key, the backup comes from the bucket the\ncontrol plane backs itself up to (armada cluster update --backup-url, ADR 0051)\ninstead of an archive: --snapshot names one (armadad backup list), latest by\ndefault. Both flags take a file (mode 0600) holding the URL or the key, or\n- for stdin (one of them). The snapshot is checked exactly like an archive.\n\nThe state goes into a new armada-kv store of this server alone (ADR 0057).\nA backup of a server on etcd (format 3) is refused: restore it with\nv0.1.0-beta.4, where the state moves to armada-kv, and back it up again.")
         .example("  sudo armadad restore cp-2026-11-22.tar                               # from an archive\n  sudo armadad restore --backup-url url.txt --backup-key key.txt         # the latest in the bucket\n  sudo armadad restore --backup-url url.txt --backup-key key.txt --snapshot 20261122T030000.000Z-1a2b3c4d")
         .args(Args::Max(1))
         .run(commands::backup::restore)
@@ -141,7 +132,7 @@ pub fn root() -> Tree {
         .flag(Flag::string("snapshot", None, "latest", "backup to restore from the bucket: an ID from armadad backup list, or latest"));
     let i_root_restore = t.add(0, n);
     let mut n = Node::new("runtime", "Install the runtime pack (started by systemd)")
-        .long("runtime extracts the runtime pack this armadad carries (crun, the CNI plugins,\ntini, armada-shim, armada-log, armada-dns, armada-node, and etcd) into the data\ndirectory, verifies it, and exits; armada-agent (which armada-server wants)\nstarts it (armada-runtime.service). It does nothing on nodes that are not initialized yet.\n\nA node still on containerd fails here: this release runs containers on the\nsupervisor runtime only (ADR 0046). Upgrade such a node through v0.1.0-alpha.44\nfirst, or remove it and join it again.")
+        .long("runtime extracts the runtime pack this armadad carries (crun, the CNI plugins,\ntini, armada-shim, armada-log, armada-dns, and armada-node) into the data\ndirectory, verifies it, and exits; armada-agent (which armada-server wants)\nstarts it (armada-runtime.service). It does nothing on nodes that are not initialized yet.\n\nA node still on containerd fails here: this release runs containers on the\nsupervisor runtime only (ADR 0046). Upgrade such a node through v0.1.0-alpha.44\nfirst, or remove it and join it again.")
         .example("  sudo systemctl status armada-runtime   # started with armada-agent\n  sudo armadad runtime reset             # remove every container Armada runs here")
         .args(Args::No)
         .run(commands::runtime::run)
@@ -161,7 +152,7 @@ pub fn root() -> Tree {
     n.hidden = true;
     let i_root_runtime_log = t.add(0, n);
     let mut n = Node::new("server", "Run the control plane")
-        .long("Run the control plane.\n\nEvery control plane node runs `armadad server`. They elect a leader, which serves\nthe API and runs the reconcilers; the others stand by and take over within\nseconds if it fails. Add control plane nodes with `armadad server join`.\n\nOn a server machine, systemd runs this server's etcd member (armada-etcd, `armadad\netcd`) and the node's agent (armada-agent, `armadad agent`) as units of their own;\nstarting armada-server starts both.")
+        .long("Run the control plane.\n\nEvery control plane node runs `armadad server`. They elect a leader, which serves\nthe API and runs the reconcilers; the others stand by and take over within\nseconds if it fails. Add control plane nodes with `armadad server join`.\n\nOn a server machine, systemd runs this server's armada-kv member (armada-kv,\n`armadad kv`) and the node's agent (armada-agent, `armadad agent`) as units of\ntheir own; starting armada-server starts both. A server still on etcd, which\nthis release does not run, is refused.")
         .example("  sudo systemctl enable --now armada-server   # how it normally runs, after init or server join\n  sudo armadad server -v                      # in the foreground, with debug logs")
         .args(Args::No)
         .run(commands::server::run)
@@ -199,7 +190,7 @@ pub fn root() -> Tree {
     n.required = vec!["ca-hash"];
     let i_root_server_join = t.add(i_root_server, n);
     let mut n = Node::new("upgrade [--version vX.Y.Z]", "Upgrade this machine to the latest (or a given) release and restart its service")
-        .long("upgrade downloads a release, verifies its checksum (and its signature when cosign is\ninstalled), replaces armadad and armada and the systemd units, and restarts\narmada-runtime (containers keep running), armada-etcd or armada-kv, armada-server, and\narmada-agent, each where it runs. Upgrade servers first, one at a time, then the other\nnodes (docs/operations.md#upgrades). ARMADA_DOWNLOAD_BASE points at a mirror.\n\nIt refuses older releases: going back takes the backup from before the upgrade\n(docs/operations.md#rolling-back-an-upgrade).")
+        .long("upgrade downloads a release, verifies its checksum (and its signature when cosign is\ninstalled), replaces armadad and armada and the systemd units, and restarts\narmada-runtime (containers keep running), armada-kv, armada-server, and armada-agent,\neach where it runs. Upgrade servers first, one at a time, then the other nodes\n(docs/operations.md#upgrades). ARMADA_DOWNLOAD_BASE points at a mirror.\n\nIt refuses older releases: going back takes the backup from before the upgrade\n(docs/operations.md#rolling-back-an-upgrade). It refuses a server still on etcd,\nwhich this release does not run (upgrade it to v0.1.0-beta.4 and let the state\nmove first), and removes etcd.moved/ and armada-etcd.service from one that moved.")
         .example("  sudo armadad upgrade                       # the latest release; servers first, one at a time\n  sudo armadad upgrade --version v0.2.0\n  sudo armadad upgrade --no-restart          # install only; restart the services later")
         .args(Args::No)
         .run(commands::upgrade::run)

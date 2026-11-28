@@ -1,11 +1,12 @@
 //! armadad server: the control plane of this machine. It connects to the
-//! etcd member armada-etcd.service runs (or the armada-kv member
-//! armada-kv.service runs, ADR 0057), campaigns for leadership, and runs a
-//! term's server while it leads (armada-server's lifecycle).
+//! armada-kv member armada-kv.service runs (ADR 0057), campaigns for
+//! leadership, and runs a term's server while it leads (armada-server's
+//! lifecycle). A server still on etcd is refused: this release runs no
+//! etcd.
 //!
 //! On a server machine the node's agent runs as a unit of its own:
-//! armada-server.service wants armada-etcd.service and
-//! armada-agent.service, so starting the server starts both. This server
+//! armada-server.service wants armada-kv.service and armada-agent.service,
+//! so starting the server starts both. This server
 //! takes no lock on the data directory (the agent holds it) and runs no
 //! agent.
 
@@ -37,7 +38,7 @@ fn msg(s: impl Into<String>) -> Error {
 }
 
 const DEFAULT_ACME_PORT: u16 = 7480;
-/// Where certificates and the ACME account live in etcd.
+/// Where certificates and the ACME account live in the state.
 const ACME_PREFIX: &str = "/armada-acme/";
 
 /// The loggers of --log-format and --verbose: the control plane's and the
@@ -212,13 +213,12 @@ fn learner_not_ready(err: &str) -> bool {
     err.contains("can only promote a learner member which is in sync with leader")
 }
 
-/// The membership of the control plane's store over this server's member:
-/// etcd's, or armada-kv's (ADR 0057), which serves the same API.
+/// The membership of the control plane's store over this server's
+/// armada-kv member (ADR 0057), through the etcd API it serves.
 struct EtcdCluster {
     c: Client,
     /// The member's directory, whose certificate reaches other members.
     dir: PathBuf,
-    store: state::Store,
 }
 
 fn member_info(m: &armada_proto::etcd::etcdserverpb::Member) -> (MemberInfo, String) {
@@ -239,7 +239,7 @@ impl EtcdCluster {
             .c
             .member_list()
             .await
-            .map_err(|e| format!("etcd member list: {e}"))?;
+            .map_err(|e| format!("armada-kv member list: {e}"))?;
         Ok(ms.iter().map(member_info).collect())
     }
 }
@@ -247,10 +247,7 @@ impl EtcdCluster {
 #[async_trait]
 impl Cluster for EtcdCluster {
     fn state(&self) -> &'static str {
-        match self.store {
-            state::Store::Etcd => "",
-            state::Store::Kv => armada_server::cluster::STATE_KV,
-        }
+        armada_server::cluster::STATE_KV
     }
 
     async fn members(&self) -> std::result::Result<Vec<MemberInfo>, String> {
@@ -264,14 +261,14 @@ impl Cluster for EtcdCluster {
         peer_port: u16,
     ) -> std::result::Result<(u64, String), String> {
         let members = self.list().await?;
-        let peer = crate::etcdmember::member_url(&addr, peer_port);
+        let peer = crate::kvmember::member_url(&addr, peer_port);
         let mut parts = Vec::new();
         for (m, purl) in &members {
             if m.name == name {
-                return Err(format!("etcd member {name} already exists"));
+                return Err(format!("armada-kv member {name} already exists"));
             }
             if *purl == peer {
-                return Err(format!("etcd member at {peer} already exists"));
+                return Err(format!("armada-kv member at {peer} already exists"));
             }
             if m.name.is_empty() {
                 return Err(format!(
@@ -290,7 +287,7 @@ impl Cluster for EtcdCluster {
                     tries += 1;
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                Err(e) => return Err(format!("etcd add member: {e}")),
+                Err(e) => return Err(format!("armada-kv add member: {e}")),
             }
         };
         parts.push(format!("{name}={peer}"));
@@ -307,7 +304,7 @@ impl Cluster for EtcdCluster {
                 if learner_not_ready(&e.to_string()) {
                     continue;
                 }
-                return Err(format!("etcd promote {}: {e}", m.name));
+                return Err(format!("armada-kv promote {}: {e}", m.name));
             }
             promoted.push(m.name);
         }
@@ -335,7 +332,7 @@ impl Cluster for EtcdCluster {
         self.c
             .member_remove(id)
             .await
-            .map_err(|e| format!("etcd remove member: {e}"))
+            .map_err(|e| format!("armada-kv remove member: {e}"))
     }
 }
 
@@ -509,9 +506,6 @@ struct Setup {
     keys: Arc<armada_secrets::Keyring>,
     client: Client,
     member_dir: PathBuf,
-    store: state::Store,
-    /// This server's part in the move of the state to armada-kv (ADR 0057).
-    host: Arc<crate::kvmove::Host>,
     log: Logger,
     /// The term's server, for the certificate manager's events.
     current: Arc<Mutex<Option<Server>>>,
@@ -545,9 +539,7 @@ async fn run_term(
     cfg.cluster = Some(Arc::new(EtcdCluster {
         c: s.client.clone(),
         dir: s.member_dir.clone(),
-        store: s.store,
     }));
-    cfg.state_mover = Some(s.host.clone() as Arc<dyn armada_server::statemove::MoveHost>);
     // The scheduled backups to a bucket (ADR 0051) hold what armadad
     // backup writes.
     {
@@ -588,15 +580,8 @@ async fn run_term(
                 ));
             }
         };
-        let storage = Arc::new(
-            EtcdStorage::new(s.client.clone(), ACME_PREFIX)
-                .map_err(|e| e.to_string())?
-                .frozen_by(&format!(
-                    "{}{}",
-                    backup::ETCD_PREFIX,
-                    armada_store::statemove::KEY_MOVING
-                )),
-        );
+        let storage =
+            Arc::new(EtcdStorage::new(s.client.clone(), ACME_PREFIX).map_err(|e| e.to_string())?);
         let mut opts = Options::new(storage.clone(), &directory);
         opts.email = ts.email.clone();
         opts.dns = dns;
@@ -740,7 +725,9 @@ async fn serve(
     net_log: armada_agent::log::Logger,
     stop: watch::Receiver<bool>,
 ) -> std::result::Result<(), String> {
-    // A mesh server's etcd member and API listen on its mesh address,
+    // This release runs no etcd (ADR 0057).
+    state::check_not_etcd(&data_dir)?;
+    // A mesh server's armada-kv member and API listen on its mesh address,
     // which exists once the tunnel is up (ADR 0049).
     let ac = match agentconfig::load(&data_dir) {
         Ok(ac) => ac,
@@ -755,68 +742,17 @@ async fn serve(
     }
     let pem = read_private(&data_dir, &[FILE_SERVER_CERT])?;
     let name = server_identity(&pem[0])?;
-    // This server's part in the move of the state to armada-kv (ADR
-    // 0057): once it moved, the server switches its store and serves on.
-    let host = Arc::new(crate::kvmove::Host::new(&data_dir, log.clone()));
-    loop {
-        let run = serve_store(
-            &data_dir,
-            &name,
-            &tls,
-            &flags,
-            &join_flag,
-            &ac,
-            &log,
-            host.clone(),
-            stop.clone(),
-        )
-        .await?;
-        match run {
-            Served::Stopped => return Ok(()),
-            Served::Moved(id) => host.switch(&id).await?,
-        }
-    }
-}
-
-/// How one run of the control plane on a store ended.
-enum Served {
-    Stopped,
-    /// The state moved to armada-kv (the move's ID).
-    Moved(String),
-}
-
-/// The control plane on the server's store until stop, or, on etcd, until
-/// the state moved to armada-kv.
-#[allow(clippy::too_many_arguments)]
-async fn serve_store(
-    data_dir: &str,
-    name: &str,
-    tls: &TlsFlags,
-    flags: &SettingFlags,
-    join_flag: &str,
-    ac: &AgentConfig,
-    log: &Logger,
-    host: Arc<crate::kvmove::Host>,
-    stop: watch::Receiver<bool>,
-) -> std::result::Result<Served, String> {
-    // armadad runs no etcd member inside the server (ADR 0055): the member
-    // is armada-etcd.service's, which armada-server.service wants, or
-    // armada-kv.service's on a cluster whose state is in armada-kv (ADR
-    // 0057).
-    let store = state::Store::of(data_dir);
-    let (component, member_name) = match store {
-        state::Store::Etcd => ("etcd", "etcd"),
-        state::Store::Kv => ("kv", "armada-kv"),
-    };
+    // armadad runs no member inside the server (ADR 0055): the member is
+    // armada-kv.service's (ADR 0057), which armada-server.service wants.
     let wait_log = log.clone();
     let learner_log = log.clone();
     let member = state::connect(
-        data_dir,
+        &data_dir,
         &move |addr, err| {
             wait_log.info(
-                &format!("waiting for the {member_name} member"),
+                "waiting for the armada-kv member",
                 &[
-                    ("component", component.into()),
+                    ("component", "kv".into()),
                     ("addr", addr.into()),
                     ("err", err.into()),
                 ],
@@ -824,95 +760,16 @@ async fn serve_store(
         },
         &move || {
             learner_log.info(
-                &format!(
-                    "waiting for the leader to promote this server to a voting {member_name} member"
-                ),
+                "waiting for the leader to promote this server to a voting armada-kv member",
                 &[],
             )
         },
     )
     .await?;
-    // The run stops with the server, or when the state moved.
-    let (run_stop_tx, run_stop) = watch::channel(false);
-    let run_stop_tx = Arc::new(run_stop_tx);
-    let fwd = {
-        let tx = run_stop_tx.clone();
-        let mut outer = stop.clone();
-        tokio::spawn(async move {
-            crate::stopped(&mut outer).await;
-            let _ = tx.send(true);
-        })
-    };
-    let moved: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let follower = (store == state::Store::Etcd).then(|| {
-        let c = member.client.clone();
-        let tx = run_stop_tx.clone();
-        let moved = moved.clone();
-        let h = host.clone() as Arc<dyn armada_server::statemove::MoveHost>;
-        let (name, log, stop) = (name.to_string(), log.clone(), stop.clone());
-        tokio::spawn(async move {
-            let f = armada_server::statemove::follow(
-                c,
-                backup::ETCD_PREFIX.to_string(),
-                name,
-                h,
-                log,
-                Duration::from_secs(1),
-                stop,
-            )
-            .await;
-            if let armada_server::statemove::Followed::Moved(id) = f {
-                *moved.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
-                let _ = tx.send(true);
-            }
-        })
-    });
-    let res = serve_on(
-        data_dir,
-        name,
-        store,
-        &member,
-        tls,
-        flags,
-        join_flag,
-        ac,
-        log,
-        host.clone(),
-        run_stop,
+    serve_on(
+        &data_dir, &name, &member, &tls, &flags, &join_flag, &ac, &log, stop,
     )
-    .await;
-    fwd.abort();
-    let take = |m: &Arc<Mutex<Option<String>>>| m.lock().unwrap_or_else(|p| p.into_inner()).take();
-    if let Some(id) = take(&moved) {
-        drop(member);
-        return Ok(Served::Moved(id));
-    }
-    if *stop.borrow() {
-        if let Some(f) = follower {
-            f.abort();
-        }
-        return Ok(Served::Stopped);
-    }
-    if let Err(e) = res {
-        // A server whose etcd lost its quorum because the others moved
-        // on: the follower, reading its member's own state, finds the
-        // move.
-        if let Some(f) = follower {
-            if armada_server::statemove::MoveHost::current(host.as_ref()).is_some() {
-                let _ = tokio::time::timeout(Duration::from_secs(30), f).await;
-                if let Some(id) = take(&moved) {
-                    return Ok(Served::Moved(id));
-                }
-            } else {
-                f.abort();
-            }
-        }
-        return Err(e);
-    }
-    if let Some(f) = follower {
-        f.abort();
-    }
-    Err("control plane stopped unexpectedly".to_string())
+    .await
 }
 
 /// The control plane's terms on the server's member until stop.
@@ -920,14 +777,12 @@ async fn serve_store(
 async fn serve_on(
     data_dir: &str,
     name: &str,
-    store: state::Store,
     member: &state::State,
     tls: &TlsFlags,
     flags: &SettingFlags,
     join_flag: &str,
     ac: &AgentConfig,
     log: &Logger,
-    host: Arc<crate::kvmove::Host>,
     stop: watch::Receiver<bool>,
 ) -> std::result::Result<(), String> {
     let data_dir = data_dir.to_string();
@@ -941,10 +796,7 @@ async fn serve_on(
     // Renew before loading, so a server that was down past the renewal
     // point, or past expiry, starts with a valid certificate.
     let shared = machine::euid() == 0 && data_dir == machine::DEFAULT_DATA_DIR;
-    let member_dir = Path::new(&data_dir).join(match store {
-        state::Store::Etcd => crate::agentconfig::DIR_ETCD,
-        state::Store::Kv => crate::agentconfig::DIR_KV,
-    });
+    let member_dir = Path::new(&data_dir).join(crate::agentconfig::DIR_KV);
     let mut renewer = Renewer {
         data_dir: PathBuf::from(&data_dir),
         ca: ca.clone(),
@@ -1003,24 +855,8 @@ async fn serve_on(
         schema: SCHEMA,
         version: armada_client::commands::version::get().version.to_string(),
         created_at: armada_spec::gotime::Time::zero(),
-        // The peer URL this server's armada-kv member takes in a move,
-        // which also says this release can run armada-kv (ADR 0057).
-        kv_peer_url: crate::kvmove::Host::peer_url(&data_dir),
     };
-    // While the state moves, writes wait; this server may take part.
-    let mut stop_wait = stop.clone();
-    loop {
-        match st.upsert_server(&record).await {
-            Ok(()) => break,
-            Err(e) if e.kind == Kind::Moving => {
-                tokio::select! {
-                    _ = crate::stopped(&mut stop_wait) => return Ok(()),
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                }
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+    st.upsert_server(&record).await.map_err(|e| e.to_string())?;
     // The node's agent is a unit of its own on server machines (ADR
     // 0055); a node certificate that expired while the machine was down
     // is signed again for it. An agent that started first with the
@@ -1042,8 +878,6 @@ async fn serve_on(
         keys,
         client: member.client.clone(),
         member_dir,
-        store,
-        host,
         log: log.clone(),
         current: Arc::new(Mutex::new(None)),
     });

@@ -57,7 +57,7 @@ path = "src/main.rs"
 
 # The recorded parity cases, replayed against armadad (tests/parity): its
 # own harness, since the cases run one
-# after another against stand-ins and the pinned etcd.
+# after another against stand-ins and armada-kv members.
 [[test]]
 name = "parity"
 harness = false

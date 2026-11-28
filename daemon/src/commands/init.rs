@@ -1,9 +1,6 @@
 //! armadad init: a new cluster on this machine. The state is written
 //! through a new armada-kv cluster (ADR 0057) opened in this process,
-//! whose member armada-kv.service runs afterwards, or, with `--state etcd`
-//! (until etcd leaves in the next release), through the pack's etcd,
-//! started from the configuration file `armadad etcd` writes for the
-//! command's length (ADR 0055).
+//! whose member armada-kv.service runs afterwards.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -72,25 +69,21 @@ fn overlaps(a: &Prefix, b: &Prefix) -> bool {
     Prefix::from(&a.addr, bits).masked() == Prefix::from(&b.addr, bits).masked()
 }
 
-/// --state: where the cluster keeps its state.
-fn state_store(flag: &str) -> std::result::Result<state::Store, String> {
+/// --state: where the cluster keeps its state. armada-kv is the only
+/// store (ADR 0057); the flag stays, hidden, so `--state kv` keeps working.
+fn check_state(flag: &str) -> std::result::Result<(), String> {
     match flag {
-        "etcd" => Ok(state::Store::Etcd),
-        "kv" => Ok(state::Store::Kv),
-        other => Err(format!("invalid --state {}: etcd or kv", quote(other))),
+        "kv" => Ok(()),
+        "etcd" => Err(
+            "--state etcd is gone: this release keeps the state in armada-kv only (leave out --state)"
+                .to_string(),
+        ),
+        other => Err(format!("invalid --state {}: kv", quote(other))),
     }
 }
 
 pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
-    let store = state_store(&ctx.str("state")).map_err(msg)?;
-    if store == state::Store::Etcd {
-        // Deprecated (docs/compatibility.md): etcd leaves in the next
-        // release, so a new cluster on it only moves later.
-        let _ = writeln!(
-            ctx.err,
-            "warning: --state etcd is deprecated and goes away with etcd in the next release; the cluster's state moves to armada-kv by itself (leave out --state)"
-        );
-    }
+    check_state(&ctx.str("state")).map_err(msg)?;
     let mode = ctx.str("network");
     let data_dir = ctx.str("data-dir");
     let port = ctx.int("port");
@@ -290,7 +283,7 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
                 };
                 machine::up_mesh(&data_dir, &ac, Some(cfg), &net_log).await?;
             }
-            let member = state::start(&data_dir, store).await?;
+            let member = state::start(&data_dir).await?;
             let st = Etcd::new(member.client.clone(), backup::ETCD_PREFIX)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -304,7 +297,6 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
                 schema: 0,
                 version: String::new(),
                 created_at: armada_spec::gotime::Time::zero(),
-                kv_peer_url: String::new(),
             })
             .await
             .map_err(e)?;
@@ -400,13 +392,7 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
     ));
     out.push_str(&format!("  api:         {listen}\n"));
     out.push_str(&format!("  network:     {net_mode}, {cluster_text}\n"));
-    if store == state::Store::Kv {
-        out.push_str("  state:       armada-kv (ADR 0057)\n");
-    } else {
-        out.push_str(
-            "  state:       etcd (deprecated; the state moves to armada-kv by itself, ADR 0057)\n",
-        );
-    }
+    out.push_str("  state:       armada-kv (ADR 0057)\n");
     if mode == NETWORK_MESH {
         out.push_str(&format!(
             "  mesh:        {mesh_text} at {ip}, endpoint {ep_text} (open UDP {WIREGUARD_PORT} to every address)\n"
@@ -419,7 +405,7 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
         out.push_str(&format!("               {group_note}\n"));
     }
     out.push_str(&format!("  CA SHA-256:  {fingerprint}\n\n"));
-    out.push_str(&next_step(store, &data_dir));
+    out.push_str(&next_step(&data_dir));
     out.push_str(&format!(
         "Back up {data_dir} with `armadad backup`: without it, secrets are lost.\n"
     ));
@@ -427,12 +413,9 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
     Ok(())
 }
 
-/// What to start after init or server join: the server, and on a cluster
-/// on armada-kv its member's unit too, so it is enabled for itself.
-pub fn next_step(store: state::Store, data_dir: &str) -> String {
-    if store == state::Store::Etcd {
-        return machine::next_step("server", data_dir);
-    }
+/// What to start after init or server join: the server and its
+/// member's unit, so it is enabled for itself.
+pub fn next_step(data_dir: &str) -> String {
     if data_dir == machine::DEFAULT_DATA_DIR {
         "Next: sudo systemctl enable --now armada-kv armada-server\n".to_string()
     } else {
@@ -448,19 +431,15 @@ mod tests {
 
     #[test]
     fn state_flag() {
-        assert_eq!(state_store("etcd"), Ok(state::Store::Etcd));
-        assert_eq!(state_store("kv"), Ok(state::Store::Kv));
+        assert_eq!(check_state("kv"), Ok(()));
+        assert!(check_state("etcd").unwrap_err().contains("gone"));
         assert_eq!(
-            state_store("redb").unwrap_err(),
-            "invalid --state \"redb\": etcd or kv"
+            check_state("redb").unwrap_err(),
+            "invalid --state \"redb\": kv"
         );
         assert_eq!(
-            next_step(state::Store::Kv, machine::DEFAULT_DATA_DIR),
+            next_step(machine::DEFAULT_DATA_DIR),
             "Next: sudo systemctl enable --now armada-kv armada-server\n"
-        );
-        assert_eq!(
-            next_step(state::Store::Etcd, machine::DEFAULT_DATA_DIR),
-            machine::next_step("server", machine::DEFAULT_DATA_DIR)
         );
     }
 }

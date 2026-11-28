@@ -1,9 +1,10 @@
 //! armadad upgrade: this machine moved to a newer release (ADR 0030):
 //! the release downloaded, its signature (when cosign is installed) and
 //! checksum verified, armada and armadad and the systemd units installed,
-//! and every active unit restarted in order: armada-runtime, armada-etcd or
-//! armada-kv (ADR 0057), armada-server, armada-agent. Older releases are
-//! refused.
+//! and every active unit restarted in order: armada-runtime, armada-kv (ADR
+//! 0057), armada-server, armada-agent. Older releases are refused, and so is
+//! a server still on etcd, which this release does not run; on a server
+//! whose state moved, what etcd left is removed (crate::etcdleft).
 
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -66,6 +67,8 @@ fn write_file(p: &Path, b: &[u8], perm: u32) -> std::result::Result<(), String> 
 /// What upgrade does to the machine.
 struct Upgrader<'a> {
     base: String,
+    /// The machine's data directory (the replays' hook names another).
+    data_dir: String,
     bin_dir: PathBuf,
     unit_dir: Option<PathBuf>,
     needrestart: Option<PathBuf>,
@@ -135,8 +138,11 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
     let needrestart = hooks::get("NEEDRESTART_DIR").unwrap_or_else(|| NEEDRESTART_DIR.into());
     let current = hooks::get("VERSION")
         .unwrap_or_else(|| armada_client::commands::version::get().version.to_string());
+    let data_dir =
+        hooks::get("DATA_DIR").unwrap_or_else(|| crate::machine::DEFAULT_DATA_DIR.into());
     let mut u = Upgrader {
         base,
+        data_dir,
         bin_dir,
         unit_dir: (!unit_dir.is_empty()).then(|| PathBuf::from(unit_dir)),
         needrestart: (!needrestart.is_empty()).then(|| PathBuf::from(needrestart)),
@@ -196,6 +202,9 @@ impl Upgrader<'_> {
             self.step(&format!("Already at {current}.\n"));
             return Ok(());
         }
+        // Before anything is downloaded: a server still on etcd has nothing
+        // this release can run its state with (ADR 0057).
+        crate::state::check_not_etcd(&self.data_dir)?;
         if release::newer(current, target) {
             return Err(format!(
                 "{target} is older than this {current}; going back takes the backup from before the upgrade (docs/operations.md#rolling-back-an-upgrade)"
@@ -239,6 +248,12 @@ impl Upgrader<'_> {
         self.install_binaries(&files)?;
         self.install_units(&files)?;
         self.write_needrestart();
+        if let Some(dir) = self.unit_dir.clone() {
+            let data_dir = self.data_dir.clone();
+            crate::etcdleft::remove(&data_dir, &dir, &mut |s| {
+                self.step(&format!("  remove     {s}\n"))
+            });
+        }
         let mut msg = format!("Upgraded to {target} (from {current})");
         if self.restart {
             if systemd::unit_active("armada-runtime") {
@@ -248,10 +263,9 @@ impl Upgrader<'_> {
                     })?;
                 msg.push_str("; restarted armada-runtime");
             }
-            // The member first (etcd's, or armada-kv's on a cluster whose
-            // state is there), so the server reaches the store this armadad
+            // The member first, so the server reaches the store this armadad
             // carries; then the server, then the node's agent.
-            for unit in ["armada-etcd", "armada-kv", "armada-server", "armada-agent"] {
+            for unit in ["armada-kv", "armada-server", "armada-agent"] {
                 if !systemd::unit_active(unit) {
                     continue;
                 }

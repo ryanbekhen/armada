@@ -1,4 +1,4 @@
-//! A server's own certificates: the API's, the etcd member's, the user certificate in the
+//! A server's own certificates: the API's, its armada-kv member's, the user certificate in the
 //! machine's shared admin config, and an expired node certificate, each
 //! renewed for the key it already has once pki::renew_due says so. Every
 //! server holds the CA, so it signs them itself; nothing restarts.
@@ -22,7 +22,7 @@ pub const RENEW_INTERVAL: Duration = Duration::from_secs(12 * 3600);
 pub const FILE_SERVER_CERT: &str = "server.crt";
 pub const FILE_SERVER_KEY: &str = "server.key";
 pub const FILE_NODE_CERT: &str = "node.crt";
-/// The etcd member's certificate in its directory.
+/// The armada-kv member's certificate in its directory.
 pub const FILE_MEMBER_CERT: &str = "member.crt";
 
 /// The renewer of one server's certificates.
@@ -31,7 +31,7 @@ pub struct Renewer {
     pub ca: Arc<Ca>,
     /// Takes the renewed certificate for the next handshake.
     pub server: Option<Arc<ServerCert>>,
-    /// The etcd member's directory, when this server has one.
+    /// The armada-kv member's directory, when this server has one.
     pub member_dir: Option<PathBuf>,
     /// The store and the machine's shared admin config, when this server
     /// owns it.
@@ -77,10 +77,10 @@ impl Renewer {
         let Some(dir) = &self.member_dir else { return };
         match self.renew_member(dir) {
             Err(e) => self.log.warn(
-                "etcd member certificate renewal failed; retrying",
+                "armada-kv member certificate renewal failed; retrying",
                 &[("err", e)],
             ),
-            Ok(true) => self.log.info("etcd member certificate renewed", &[]),
+            Ok(true) => self.log.info("armada-kv member certificate renewed", &[]),
             Ok(false) => {}
         }
     }
@@ -125,7 +125,7 @@ impl Renewer {
         Ok(())
     }
 
-    /// The etcd member's certificate.
+    /// The armada-kv member's certificate.
     fn renew_member(&self, dir: &Path) -> Result<bool, String> {
         let path = dir.join(FILE_MEMBER_CERT);
         let b = read_private_file(&path).map_err(|e| e.to_string())?;
@@ -136,7 +136,7 @@ impl Renewer {
         let pem = self
             .ca
             .reissue(&c, Duration::ZERO)
-            .map_err(|e| format!("etcd member certificate: {e}"))?;
+            .map_err(|e| format!("armada-kv member certificate: {e}"))?;
         write_file_atomic(&path, &pem, 0o600).map_err(|e| e.to_string())?;
         Ok(true)
     }

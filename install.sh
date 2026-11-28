@@ -111,6 +111,16 @@ fi
 printf '%s' "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' ||
 	die "invalid version '$VERSION' (want vX.Y.Z)"
 
+# Releases after v0.1.0-beta.4 run no etcd (ADR 0057): a server whose state
+# has not moved to armada-kv yet (etcd/ and no kv/ in its data directory)
+# takes v0.1.0-beta.4 first, where the state moves by itself.
+if [ "$CLIENT_ONLY" != 1 ] && [ -d "$DATA_DIR/etcd" ] && [ ! -d "$DATA_DIR/kv" ]; then
+	case "$VERSION" in
+	v0.1.0-alpha.* | v0.1.0-beta.[1-4]) ;;
+	*) die "this server keeps its state in etcd, which $VERSION does not run: upgrade it to v0.1.0-beta.4 (ARMADA_VERSION=v0.1.0-beta.4) and let the state move to armada-kv first" ;;
+	esac
+fi
+
 BASE="${ARMADA_DOWNLOAD_BASE:-https://github.com/$REPO/releases/download}/$VERSION"
 ARCHIVE="armada_${VERSION#v}_${OS}_${ARCH}.tar.gz"
 
@@ -182,7 +192,7 @@ if [ "$CLIENT_ONLY" = 1 ]; then
 fi
 
 if [ -n "$SYSTEMD_DIR" ] && [ -d "$SYSTEMD_DIR" ]; then
-	for unit in armada-server.service armada-agent.service armada-runtime.service armada-etcd.service armada-kv.service; do
+	for unit in armada-server.service armada-agent.service armada-runtime.service armada-kv.service; do
 		[ -f "$TMP/x/deploy/systemd/$unit" ] || continue
 		sed "s#/usr/local/bin/armadad#$PREFIX/bin/armadad#" "$TMP/x/deploy/systemd/$unit" >"$TMP/$unit"
 		install -m 0644 "$TMP/$unit" "$SYSTEMD_DIR/$unit"
@@ -229,14 +239,10 @@ fi
 # service restarts; a new one still has to be set up.
 if [ -e "$DATA_DIR/agent.json" ]; then
 	unit=armada-agent
-	# A server machine runs its member of the state and its agent as units
-	# of their own beside the server (ADR 0055): armada-kv's (ADR 0057; a
-	# kv/ member directory), or etcd's on a cluster not moved yet.
+	# A server machine runs its armada-kv member (ADR 0057) and its agent
+	# as units of their own beside the server (ADR 0055).
 	if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet armada-server 2>/dev/null; then
-		unit="armada-etcd armada-server armada-agent"
-		if [ -d "$DATA_DIR/kv" ] || systemctl is-enabled --quiet armada-kv 2>/dev/null; then
-			unit="armada-kv armada-server armada-agent"
-		fi
+		unit="armada-kv armada-server armada-agent"
 	fi
 	say "This machine already runs Armada: 'sudo systemctl restart $unit' starts the new version. Next time, 'sudo armadad upgrade' installs and restarts in one step."
 else

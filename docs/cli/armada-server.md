@@ -54,8 +54,8 @@ A server token hands the new server the cluster CA key and the secrets master
 key: it lasts 15 minutes by default (10 over the leader's public address) and
 at most an hour.
 
-A server may join another site than the leader's (--site): its etcd member and
-API are reached over WireGuard between the sites. Every write waits for a
+A server may join another site than the leader's (--site): its armada-kv member
+and API are reached over WireGuard between the sites. Every write waits for a
 majority of servers, so keep the servers in one site, or in sites close
 together.
 

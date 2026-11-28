@@ -6,12 +6,14 @@
 
 upgrade downloads a release, verifies its checksum (and its signature when cosign is
 installed), replaces armadad and armada and the systemd units, and restarts
-armada-runtime (containers keep running), armada-etcd or armada-kv, armada-server, and
-armada-agent, each where it runs. Upgrade servers first, one at a time, then the other
-nodes (docs/operations.md#upgrades). ARMADA_DOWNLOAD_BASE points at a mirror.
+armada-runtime (containers keep running), armada-kv, armada-server, and armada-agent,
+each where it runs. Upgrade servers first, one at a time, then the other nodes
+(docs/operations.md#upgrades). ARMADA_DOWNLOAD_BASE points at a mirror.
 
 It refuses older releases: going back takes the backup from before the upgrade
-(docs/operations.md#rolling-back-an-upgrade).
+(docs/operations.md#rolling-back-an-upgrade). It refuses a server still on etcd,
+which this release does not run (upgrade it to v0.1.0-beta.4 and let the state
+move first), and removes etcd.moved/ and armada-etcd.service from one that moved.
 
 ```
 armadad upgrade [--version vX.Y.Z] [flags]

@@ -88,7 +88,7 @@ pub struct Node {
     pub exclusive: Vec<Vec<&'static str>>,
     pub special: Special,
     /// FParseErrWhitelist.UnknownFlags: flags it does not know are
-    /// skipped (armadad etcd, which systemd passes the server's flags).
+    /// skipped (armadad kv, which systemd passes the server's flags).
     pub unknown_flags: bool,
     pub parent: Option<usize>,
     pub children: Vec<usize>,

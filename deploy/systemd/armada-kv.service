@@ -2,10 +2,10 @@
 Description=Armada control plane state (this server's armada-kv member)
 Documentation=https://github.com/ryanbekhen/armada
 # Runs this server's member of armada-kv, Armada's own store of the
-# control plane's state (ADR 0057), on a cluster made with `armadad init
-# --state kv` or whose state moved there from etcd (the move enables it).
-# armada-server.service wants it. On a server whose state is in etcd it
-# exits at once with status 78 and stays stopped.
+# control plane's state (ADR 0057). armada-server.service wants it. On a
+# server whose state moved from etcd it first removes etcd.moved/ and
+# armada-etcd.service. On a server still on etcd, which this release does
+# not run, it exits at once with status 78 and stays stopped.
 After=network-online.target
 Wants=network-online.target
 Before=armada-server.service
@@ -18,7 +18,8 @@ ExecStart=/usr/local/bin/armadad kv --data-dir /var/lib/armada $ARMADA_SERVER_FL
 UMask=0077
 Restart=always
 RestartSec=2
-# 78: this server runs the other store; not a failure, and not restarted.
+# 78: this server's state is still in etcd; not restarted (armada-server
+# says why).
 SuccessExitStatus=78
 RestartPreventExitStatus=78
 LimitNOFILE=65536

@@ -4,9 +4,9 @@
 //! certificate, and its listeners.
 //!
 //! A server whose state is in armada-kv has the member's directory
-//! `<data dir>/kv` (and no `etcd`): the CA (`ca.crt`), the member
+//! `<data dir>/kv`: the CA (`ca.crt`), the member
 //! certificate and key (`member.crt`, `member.key`, the `etcd:member`
-//! identity as etcd's), the database (`kv.db`), and, on a server that
+//! identity of the API it serves), the database (`kv.db`), and, on a server that
 //! joined until it votes, the members it joins through (`initial-cluster`).
 //! The member listens on the server's private address only: the client API
 //! on 7445 and the peer service on 7446, over mutual TLS (armada_kv::tls).
@@ -14,9 +14,10 @@
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use armada_kv::{Node, Options, Start, TlsConnector, tls};
-use armada_pki::{Ca, parse_cert_pem};
+use armada_pki::{Ca, ExtKeyUsage, IssueRequest, parse_cert_pem};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -26,16 +27,106 @@ use crate::netutil;
 pub const DEFAULT_CLIENT_PORT: u16 = 7445;
 pub const DEFAULT_PEER_PORT: u16 = 7446;
 
-/// What `armadad etcd` exits with on a server whose state is in armada-kv,
-/// and `armadad kv` on one whose state is in etcd (EX_CONFIG): the unit
-/// stays stopped (RestartPreventExitStatus in armada-etcd.service and
-/// armada-kv.service), since the server runs the other store.
-pub const EXIT_OTHER_STORE: i32 = 78;
+const FILE_CERT: &str = "member.crt";
+const FILE_KEY: &str = "member.key";
+const FILE_CA: &str = "ca.crt";
+const CERT_RENEW: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// What `armadad kv` exits with on a server still on etcd (EX_CONFIG),
+/// which this release does not run: the unit stays stopped
+/// (RestartPreventExitStatus in armada-kv.service) and armada-server says
+/// why.
+pub const EXIT_ON_ETCD: i32 = 78;
 
 /// Whether data_dir's server keeps the state in armada-kv: it has the
 /// member's directory.
 pub fn is_kv(data_dir: &str) -> bool {
     fs::symlink_metadata(Path::new(data_dir).join(DIR_KV)).is_ok_and(|m| m.is_dir())
+}
+
+pub fn member_url(addr: &IpAddr, port: u16) -> String {
+    match addr {
+        IpAddr::V4(v) => format!("https://{v}:{port}"),
+        IpAddr::V6(v) => format!("https://[{v}]:{port}"),
+    }
+}
+
+/// netip.Addr.Compare: IPv4 first, then by bytes.
+fn addr_key(a: &IpAddr) -> (u8, [u8; 16]) {
+    match a {
+        IpAddr::V4(v) => {
+            let mut b = [0u8; 16];
+            b[..4].copy_from_slice(&v.octets());
+            (0, b)
+        }
+        IpAddr::V6(v) => (1, v.octets()),
+    }
+}
+
+/// The listen address and every other private address of the
+/// machine, sorted, once each.
+fn cert_addrs(addr: &IpAddr) -> Vec<IpAddr> {
+    let mut v = vec![*addr];
+    v.extend(netutil::private_host_addrs());
+    v.sort_by_key(addr_key);
+    v.dedup();
+    v
+}
+
+fn write_ca(dir: &Path, ca: &Ca) -> Result<(), String> {
+    armada_fsutil::write_file_atomic(&dir.join(FILE_CA), &ca.cert_pem, 0o600)
+        .map_err(|e| e.to_string())
+}
+
+fn cert_fits(c: &armada_pki::Certificate, ca: &Ca, addr: &IpAddr) -> bool {
+    let now = SystemTime::now();
+    let left = c.not_after - unix(now);
+    if c.common_name != armada_pki::etcd_member().to_string() || left < CERT_RENEW.as_secs() as i64
+    {
+        return false;
+    }
+    if c.verify(&ca.cert, None, ExtKeyUsage::Any, now).is_err() {
+        return false;
+    }
+    let have: Vec<IpAddr> = c.ip_addresses.iter().map(netutil::unmap).collect();
+    cert_addrs(addr).iter().all(|a| have.contains(a))
+}
+
+fn unix(t: SystemTime) -> i64 {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// The member certificate issued when missing, for another
+/// identity or addresses, or within a month of its end, in the member's
+/// directory dir with the CA beside it.
+pub fn ensure_member_cert(dir: &Path, ca: &Ca, addr: &IpAddr) -> Result<(), String> {
+    let cert_path = dir.join(FILE_CERT);
+    match armada_fsutil::read_private_file(&cert_path) {
+        Ok(b) => {
+            if let Ok(c) = parse_cert_pem(&b)
+                && cert_fits(&c, ca, addr)
+            {
+                return write_ca(dir, ca);
+            }
+        }
+        Err(e) if e.kind() == armada_fsutil::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let (cert_pem, key_pem) = ca
+        .issue(&IssueRequest {
+            identity: armada_pki::etcd_member(),
+            ips: cert_addrs(addr),
+            server: true,
+            client: true,
+            ..Default::default()
+        })
+        .map_err(|e| format!("armada-kv member certificate: {e}"))?;
+    armada_fsutil::write_file_atomic(&dir.join(FILE_KEY), key_pem.expose(), 0o600)
+        .map_err(|e| e.to_string())?;
+    armada_fsutil::write_file_atomic(&cert_path, &cert_pem, 0o600).map_err(|e| e.to_string())?;
+    write_ca(dir, ca)
 }
 
 /// The member's settings.
@@ -54,13 +145,11 @@ pub struct Config {
 
 impl Config {
     pub fn client_url(&self) -> Option<String> {
-        self.addr
-            .map(|a| crate::etcdmember::member_url(&a, self.client_port))
+        self.addr.map(|a| member_url(&a, self.client_port))
     }
 
     pub fn peer_url(&self) -> Option<String> {
-        self.addr
-            .map(|a| crate::etcdmember::member_url(&a, self.peer_port))
+        self.addr.map(|a| member_url(&a, self.peer_port))
     }
 }
 
@@ -84,7 +173,8 @@ pub fn member_config(data_dir: &str) -> Config {
         ca: None,
         join: Vec::new(),
     };
-    // A member on loopback ports of its own (test hooks only).
+    // A member on a loopback address and ports of its own (test hooks
+    // only: the daemon's replays).
     if let Some((c, p)) = crate::hooks::get("KV_PORTS").and_then(|v| {
         let (c, p) = v.split_once(',')?;
         Some((c.parse().ok()?, p.parse().ok()?))
@@ -92,7 +182,9 @@ pub fn member_config(data_dir: &str) -> Config {
         cfg.client_port = c;
         cfg.peer_port = p;
     }
-    if let Ok(b) = armada_fsutil::read_private_file(&dd.join(FILE_SERVER_CERT))
+    cfg.addr = crate::hooks::get("KV_ADDR").and_then(|a| a.parse().ok());
+    if cfg.addr.is_none()
+        && let Ok(b) = armada_fsutil::read_private_file(&dd.join(FILE_SERVER_CERT))
         && let Ok(c) = parse_cert_pem(&b)
     {
         cfg.addr = c.ip_addresses.first().map(netutil::unmap);
@@ -231,7 +323,7 @@ pub async fn start(cfg: &mut Config, fresh: Fresh) -> Result<Member, String> {
             dir.display()
         ));
     };
-    crate::etcdmember::ensure_member_cert(&dir, ca, &addr)?;
+    ensure_member_cert(&dir, ca, &addr)?;
     let server_cfg = tls::server_config(&dir).map_err(|e| e.to_string())?;
     let connector = TlsConnector::new(&dir).map_err(|e| e.to_string())?;
     let client_url = cfg.client_url().unwrap_or_default();

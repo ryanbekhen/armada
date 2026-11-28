@@ -1,42 +1,30 @@
-//! A server's running member for a case: the pinned etcd
-//! started for the case's data directory on loopback ports, as
-//! etcdmember::prepare_start describes it, its state seeded as the
-//! recording says, and what it holds of
-//! users written into the case directory afterwards.
+//! A server's armada-kv member for a case: started in this process for the
+//! case's data directory on loopback ports, as `armadad kv` starts it
+//! (armada_daemon::kvmember), its state seeded as the recording says, and
+//! what it holds of users written into the case directory afterwards. A
+//! case whose member does not run gets the same member seeded and stopped
+//! before armadad runs, which then opens it itself.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use armada_daemon::agentconfig::{FILE_CA_CERT, FILE_CA_KEY};
-use armada_daemon::etcdmember::{self, Config};
+use armada_daemon::kvmember::{self, Config, Fresh};
 use armada_store::{Client, Etcd};
 
 const PREFIX: &str = "/armada/";
 
 pub struct Member {
-    child: Child,
+    member: kvmember::Member,
     client: Client,
-    conf: PathBuf,
-}
-
-impl Drop for Member {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.conf);
-    }
 }
 
 impl Member {
-    /// Starts the member of data (the case's data directory), its
-    /// configuration file at conf (outside the case directory).
+    /// Starts the member of data (the case's data directory) and seeds it.
     pub async fn start(
-        etcd: &Path,
         data: &Path,
         ports: (u16, u16),
-        conf: PathBuf,
         master_key_id: &str,
     ) -> Result<Member, String> {
         let ca = armada_pki::Ca::load(
@@ -45,46 +33,31 @@ impl Member {
         )
         .map_err(|e| e.to_string())?;
         let mut cfg = Config {
-            dir: data.join("etcd"),
+            dir: data.join("kv"),
             name: "s1".into(),
             addr: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             client_port: ports.0,
             peer_port: ports.1,
             ca: Some(ca),
-            initial_cluster: String::new(),
+            join: Vec::new(),
         };
-        let p = etcdmember::prepare_start(&mut cfg)?;
-        std::fs::write(&conf, &p.file).map_err(|e| e.to_string())?;
-        let child = Command::new(etcd)
-            .arg("--config-file")
-            .arg(&conf)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let client = Client::connect(&p.client_url, &p.dir).map_err(|e| e.to_string())?;
-        let mut m = Member {
-            child,
-            client,
-            conf,
-        };
+        let member = kvmember::start(&mut cfg, Fresh::New).await?;
+        let client = Client::connect(&member.client_url, &member.dir).map_err(|e| e.to_string())?;
+        let m = Member { member, client };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(3), m.client.status()).await
+            if let Ok(Ok(st)) =
+                tokio::time::timeout(Duration::from_secs(3), m.client.status()).await
+                && st.leader != 0
             {
                 break;
             }
-            if let Ok(Some(st)) = m.child.try_wait() {
-                return Err(format!("etcd ended: {st}"));
-            }
             if Instant::now() > deadline {
-                return Err("etcd did not become ready within a minute".into());
+                return Err("armada-kv did not become ready within a minute".into());
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        // Server s1 and the master key's ID, as init records
-        // them.
+        // Server s1 and the master key's ID, as init records them.
         let st = Etcd::new(m.client.clone(), PREFIX)
             .await
             .map_err(|e| e.to_string())?;
@@ -97,7 +70,6 @@ impl Member {
             schema: 0,
             version: String::new(),
             created_at: armada_spec::gotime::Time::zero(),
-            kv_peer_url: String::new(),
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -105,6 +77,12 @@ impl Member {
             .await
             .map_err(|e| e.to_string())?;
         Ok(m)
+    }
+
+    /// Stops the member in order; its database stays.
+    pub async fn close(self) {
+        drop(self.client);
+        self.member.shutdown().await;
     }
 
     /// The users the member holds, written in the recording's form.

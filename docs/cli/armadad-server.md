@@ -10,9 +10,10 @@ Every control plane node runs `armadad server`. They elect a leader, which serve
 the API and runs the reconcilers; the others stand by and take over within
 seconds if it fails. Add control plane nodes with `armadad server join`.
 
-On a server machine, systemd runs this server's etcd member (armada-etcd, `armadad
-etcd`) and the node's agent (armada-agent, `armadad agent`) as units of their own;
-starting armada-server starts both.
+On a server machine, systemd runs this server's armada-kv member (armada-kv,
+`armadad kv`) and the node's agent (armada-agent, `armadad agent`) as units of
+their own; starting armada-server starts both. A server still on etcd, which
+this release does not run, is refused.
 
 ```
 armadad server [flags]

@@ -1,13 +1,11 @@
 //! armada-pack: builds the runtime pack and what releases carry with it
 //! from the pins in pack/lock.json (lib.rs). Run from the repository's
-//! root (`make runtime-bundle`, `make runtime-licenses`, `make proto`,
-//! scripts/etcd-cache.sh):
+//! root (`make runtime-bundle`, `make runtime-licenses`, `make
+//! runtime-sources`):
 //!
 //!     armada-pack bundle --arch amd64 --logger F --shim F --dns F --node F [--out F]
-//!     armada-pack extract --arch amd64 --artifact etcd --out DIR
 //!     armada-pack licenses --out DIR
 //!     armada-pack sources --out DIR [--pointer FILE]
-//!     armada-pack etcd-api --out DIR
 //!     armada-pack outdated
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,14 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use armada_pack::lock::{ARCHES, Artifact, LOCK_PATH, Lock};
-use armada_pack::{elf, fetch, gomod, outdated, pack, untar};
+use armada_pack::{elf, fetch, outdated, pack, untar};
 
 const USAGE: &str = "usage:
   armada-pack bundle --arch amd64|arm64 --logger FILE --shim FILE --dns FILE --node FILE [--out FILE]
-  armada-pack extract --arch amd64|arm64 --artifact NAME --out DIR
   armada-pack licenses --out DIR
   armada-pack sources --out DIR [--pointer FILE]
-  armada-pack etcd-api --out DIR
   armada-pack outdated   (exit 0: current and clean, 1: updates or upstream advisories, 2: an advisory a newer release fixes, 3: the check failed)
 flags of every command: --lock FILE (default pack/lock.json), --cache DIR (default .cache)";
 
@@ -112,10 +108,8 @@ fn run(args: &[String]) -> Result<(), String> {
             rest,
             &["arch", "out", "logger", "shim", "dns", "node"],
         )?),
-        "extract" => extract(&Flags::parse(rest, &["arch", "artifact", "out"])?),
         "licenses" => licenses(&Flags::parse(rest, &["out"])?),
         "sources" => sources(&Flags::parse(rest, &["out", "pointer"])?),
-        "etcd-api" => etcd_api(&Flags::parse(rest, &["out"])?),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             Ok(())
@@ -230,102 +224,19 @@ fn bundle(f: &Flags) -> Result<(), String> {
     Ok(())
 }
 
-/// extract: one artifact's files for arch into a directory, executable.
-fn extract(f: &Flags) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let arch = f.arch()?;
-    let lock = f.lock()?;
-    let name = f.need("artifact", "")?;
-    let a = lock
-        .artifact(name)
-        .ok_or_else(|| format!("{LOCK_PATH} pins no {name}"))?;
-    let out = PathBuf::from(f.need("out", "")?);
-    for (n, b) in artifact_files(a, arch, &f.cache())? {
-        let to = out.join(&n);
-        if let Some(p) = to.parent() {
-            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-        let tmp = to.with_extension("part");
-        std::fs::write(&tmp, &b).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-    }
-    println!("{name} {} for {arch} in {}", a.version, out.display());
-    Ok(())
-}
-
-/// licenses: the license files of every Go module the programs of the
-/// artifacts marked moduleLicenses link, for both architectures, into
-/// DIR/<module>@<version>/, with MODULES.txt listing each module and the
-/// programs that link it. Each module zip is checked against the h1 hash
-/// the program records; modules of the program's own repository
-/// ("(devel)") are covered by its row in THIRD_PARTY_NOTICES.md.
+/// licenses: the license texts the sources of the pinned programs name
+/// (crun's, ADR 0056), into DIR/<name>@<version>/, for the release
+/// archives' licenses/runtime.
 fn licenses(f: &Flags) -> Result<(), String> {
     let lock = f.lock()?;
     let cache = f.cache();
     let out = PathBuf::from(f.need("out", "")?);
-    let mut modules: BTreeMap<(String, String), (String, BTreeSet<String>)> = BTreeMap::new();
-    for a in lock.artifacts.iter().filter(|a| a.module_licenses) {
-        for arch in ARCHES {
-            for (name, b) in artifact_files(a, arch, &cache)? {
-                let deps = gomod::deps(&b)
-                    .map_err(|e| format!("{name}: {e}"))?
-                    .ok_or_else(|| format!("{name} ({arch}) is not a Go program"))?;
-                for d in deps {
-                    if d.version == "(devel)" {
-                        continue;
-                    }
-                    if d.sum.is_empty() {
-                        return Err(format!(
-                            "{name} records no h1 hash for {}@{}",
-                            d.path, d.version
-                        ));
-                    }
-                    let e = modules
-                        .entry((d.path.clone(), d.version.clone()))
-                        .or_insert_with(|| (d.sum.clone(), BTreeSet::new()));
-                    if e.0 != d.sum {
-                        return Err(format!(
-                            "{}@{}: two hashes ({} and {})",
-                            d.path, d.version, e.0, d.sum
-                        ));
-                    }
-                    e.1.insert(name.clone());
-                }
-            }
-        }
-    }
     let _ = std::fs::remove_dir_all(&out);
-    let mut index = String::new();
-    let mut missing = Vec::new();
-    for ((path, version), (sum, programs)) in &modules {
-        let z = gomod::module_zip(path, version, sum, &cache.join("gomod"))?;
-        let found = gomod::license_files(&z, path, version);
-        if found.is_empty() {
-            missing.push(format!("{path}@{version}"));
-            continue;
-        }
-        let dir = out.join(format!("{path}@{version}"));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for (n, b) in found {
-            std::fs::write(dir.join(&n), b).map_err(|e| format!("{}/{n}: {e}", dir.display()))?;
-        }
-        let programs: Vec<&str> = programs.iter().map(String::as_str).collect();
-        index.push_str(&format!("{path} {version} ({})\n", programs.join(", ")));
-    }
-    if !missing.is_empty() {
-        return Err(format!(
-            "no license file at the root of {}",
-            missing.join(", ")
-        ));
-    }
-    std::fs::write(out.join("MODULES.txt"), index).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let programs = source_licenses(&lock, &cache, &out)?;
     println!(
-        "{}: license files of {} Go modules, and license texts from the sources of {programs} pinned programs",
-        out.display(),
-        modules.len()
+        "{}: license texts from the sources of {programs} pinned programs",
+        out.display()
     );
     Ok(())
 }
@@ -447,24 +358,4 @@ fn pointer(index: &str) -> String {
          these files under source/runtime/ (path, SHA-256, where it came from), and\n\
          THIRD_PARTY_NOTICES.md says which program links which library:\n\n{index}"
     )
-}
-
-/// etcd-api: etcd's API module at the pinned etcd's version, checked
-/// against its pinned h1 hash, under DIR; prints its directory.
-fn etcd_api(f: &Flags) -> Result<(), String> {
-    let lock = f.lock()?;
-    let a = lock
-        .artifacts
-        .iter()
-        .find(|a| a.api_module.is_some())
-        .ok_or_else(|| format!("{LOCK_PATH} pins no apiModule"))?;
-    let m = a.api_module.as_ref().expect("api module");
-    let version = format!("v{}", a.version);
-    let z = gomod::module_zip(&m.path, &version, &m.h1, &f.cache().join("gomod"))?;
-    let out = PathBuf::from(f.need("out", "")?);
-    let dir = out.join(format!("{}@{version}", m.path));
-    let _ = std::fs::remove_dir_all(&dir);
-    let dir = gomod::extract(&z, &m.path, &version, &out)?;
-    println!("{}", dir.display());
-    Ok(())
 }
