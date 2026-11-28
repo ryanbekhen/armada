@@ -13,9 +13,9 @@ use armada_node::volbackup::repo::Repo;
 use armada_node::volbackup::s3::Bucket;
 use armada_node::volbackup::target;
 
-use crate::backup::{self, Member, Restorer};
+use crate::backup::{self, Restorer};
 use crate::manifest::Manifest;
-use crate::{etcdmember, netutil, state};
+use crate::{netutil, state};
 
 fn msg(s: impl Into<String>) -> Error {
     Error::Msg(s.into())
@@ -207,11 +207,6 @@ pub fn restore(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
     if !from_bucket && ctx.changed("snapshot") {
         return Err(msg("--snapshot needs --backup-url and --backup-key"));
     }
-    let mc = etcdmember::member_config(&data_dir);
-    let member = Member {
-        addr: mc.addr,
-        peer_port: mc.peer_port,
-    };
     let failed = |e: String| msg(format!("restore failed, nothing was changed: {e}"));
     let m: Manifest = if from_bucket {
         let mut repo = open_repo(ctx)?;
@@ -227,7 +222,7 @@ pub fn restore(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
                 }
             };
         }
-        let m = restore_snapshot(ctx, &mut repo, &id, &data_dir, member).map_err(failed)?;
+        let m = restore_snapshot(ctx, &mut repo, &id, &data_dir).map_err(failed)?;
         ctx.print(&format!("Restored backup {id}.\n"));
         m
     } else {
@@ -245,7 +240,7 @@ pub fn restore(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
             })?;
             &mut f
         };
-        rt.block_on(backup::restore_archive(r, &data_dir, member))
+        rt.block_on(backup::restore_archive(r, &data_dir))
             .map_err(failed)?
     };
     armada_fsutil::check_private(Path::new(&data_dir)).map_err(|e| msg(e.to_string()))?;
@@ -259,7 +254,6 @@ fn restore_snapshot(
     repo: &mut Repo,
     id: &str,
     data_dir: &str,
-    member: Member,
 ) -> std::result::Result<Manifest, String> {
     let mut rs = Restorer::new(data_dir)?;
     repo.restore_entries(
@@ -280,7 +274,7 @@ fn restore_snapshot(
             )),
         },
     )?;
-    ctx.block_on(rs.finish(member))
+    ctx.block_on(rs.finish())
 }
 
 fn print_restored(ctx: &mut Ctx<'_>, m: &Manifest, data_dir: &str) {

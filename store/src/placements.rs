@@ -85,18 +85,13 @@ impl Etcd {
             return Ok(());
         }
         let k = ops.len() as i64;
-        let r = self
-            .c
+        self.c
             .txn(pb::TxnRequest {
-                // Not while the state moves (ADR 0057).
-                compare: vec![op::created_at(&self.moving_key(), 0)],
+                compare: Vec::new(),
                 success: std::mem::take(ops),
                 failure: Vec::new(),
             })
             .await?;
-        if !r.succeeded {
-            return Err(crate::error::Error::bare(crate::error::Kind::Moving));
-        }
         *n += k;
         Ok(())
     }

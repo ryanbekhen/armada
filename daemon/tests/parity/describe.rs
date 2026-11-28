@@ -1,5 +1,5 @@
 //! What the replay compares, in the recording's form: the case
-//! directory's files, the etcd keyspace's summary, archives, client
+//! directory's files, armada-kv's database summarized, archives, client
 //! configs, and the normalized output.
 
 use std::collections::BTreeMap;
@@ -69,10 +69,6 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<String>, now: Now<'_>) {
         let skip = r == "home" || r == "cache" || r.starts_with("standins-no-cosign");
         let mode = md.permissions().mode() & 0o777;
         if md.is_dir() {
-            if !skip && let Some(what) = summarize_etcd(&p) {
-                out.push(format!("{r}/ {mode:04o} {what}"));
-                continue;
-            }
             if !skip {
                 out.push(format!("{r}/ {mode:04o}"));
             }
@@ -142,6 +138,10 @@ pub fn describe(rel: &str, b: &[u8], now: i64) -> String {
     if rel.ends_with("member.key") {
         return format!("a key: {}", contains(b, b"PRIVATE KEY"));
     }
+    // Its pages differ from run to run.
+    if rel.ends_with("kv/kv.db") {
+        return format!("an armada-kv database: {}", !b.is_empty());
+    }
     if rel.ends_with(".tar") && b.starts_with(&[0x1f, 0x8b]) {
         return describe_archive(b, now);
     }
@@ -153,24 +153,6 @@ pub fn describe(rel: &str, b: &[u8], now: i64) -> String {
 
 fn contains(b: &[u8], what: &[u8]) -> bool {
     b.windows(what.len()).any(|w| w == what)
-}
-
-fn summarize_etcd(p: &Path) -> Option<String> {
-    let md = std::fs::metadata(p.join("member/snap/db")).ok()?;
-    if md.len() < 4096 {
-        return None;
-    }
-    let wals = std::fs::read_dir(p.join("member/wal"))
-        .map(|r| {
-            r.flatten()
-                .filter(|e| e.file_name().to_string_lossy().ends_with(".wal"))
-                .count()
-        })
-        .unwrap_or(0);
-    Some(format!(
-        "an etcd member's data: a database, {} write-ahead log(s)",
-        wals.min(1)
-    ))
 }
 
 fn describe_client_config(b: &[u8]) -> String {
@@ -352,7 +334,7 @@ fn read_tar(b: &[u8], cut: bool) -> (Vec<(Hdr, Vec<u8>)>, Option<String>) {
 /// A manifest decoded loosely: unknown fields left out (the
 /// restore's own decoder refuses them, not this description).
 fn unmarshal(data: &[u8]) -> Result<Manifest, String> {
-    const KNOWN: [&str; 8] = [
+    const KNOWN: [&str; 9] = [
         "format",
         "armadaVersion",
         "created",
@@ -360,6 +342,7 @@ fn unmarshal(data: &[u8]) -> Result<Manifest, String> {
         "listen",
         "masterKeyId",
         "caFingerprint",
+        "state",
         "files",
     ];
     match serde_json::from_slice::<serde_json::Value>(data) {
@@ -391,7 +374,10 @@ pub fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-const FILE_STATE: &str = "etcd.snapshot";
+/// The state's snapshot (ADR 0057), whose bytes differ from run to run,
+/// and etcd's in the backups of format 3 a restore refuses.
+const FILE_STATE: &str = "kv.snapshot";
+const FILE_ETCD_STATE: &str = "etcd.snapshot";
 
 pub fn describe_archive(b: &[u8], now: i64) -> String {
     if b.len() < 10 || b[0] != 0x1f || b[1] != 0x8b || b[2] != 8 {
@@ -410,7 +396,7 @@ pub fn describe_archive(b: &[u8], now: i64) -> String {
     for (hdr, data) in &entries {
         sums.insert(hdr.name.clone(), sha(data));
         let recent = now - hdr.mtime < 600 && hdr.mtime_nsec == 0;
-        let size = if hdr.name == FILE_STATE {
+        let size = if hdr.name == FILE_STATE || hdr.name == FILE_ETCD_STATE {
             "SIZE".to_string()
         } else {
             hdr.size.to_string()
@@ -446,7 +432,12 @@ pub fn describe_archive(b: &[u8], now: i64) -> String {
         && m.created.nsec == 0
         && m.created.offset.is_none();
     let files = m.files.clone().unwrap_or_default();
-    let snapshot_listed = files.get(FILE_STATE) == sums.get(FILE_STATE);
+    let state = if files.contains_key(FILE_ETCD_STATE) {
+        FILE_ETCD_STATE
+    } else {
+        FILE_STATE
+    };
+    let snapshot_listed = files.get(state) == sums.get(state);
     let matches = files.iter().all(|(n, s)| sums.get(n) == Some(s));
     m.created = Created {
         unix: 0,
@@ -455,7 +446,7 @@ pub fn describe_archive(b: &[u8], now: i64) -> String {
         zero: true,
     };
     if let Some(f) = m.files.as_mut() {
-        f.insert(FILE_STATE.to_string(), "SNAPSHOT".to_string());
+        f.insert(state.to_string(), "SNAPSHOT".to_string());
     }
     out.push_str(&format!(
         "manifest (created now: {created}, snapshot listed: {snapshot_listed}, files match: {matches}):\n{}\n",
@@ -519,7 +510,7 @@ fn toolchain(s: &str) -> String {
     out
 }
 
-/// `\.(backup|inspect|restore|etcd|etcd-start)-[0-9]+` →
+/// `\.(backup|inspect|restore)-[0-9]+` →
 /// `.$1-N`.
 fn state_temp(s: &str) -> String {
     let b = s.as_bytes();
@@ -528,7 +519,7 @@ fn state_temp(s: &str) -> String {
     'scan: while i < b.len() {
         if b[i] == b'.' {
             // Alternatives in order, as RE2 tries them (leftmost first).
-            for w in ["backup", "inspect", "restore", "etcd", "etcd-start"] {
+            for w in ["backup", "inspect", "restore"] {
                 let rest = &b[i + 1..];
                 if rest.starts_with(w.as_bytes()) && rest.get(w.len()) == Some(&b'-') {
                     let d = i + 1 + w.len() + 1;

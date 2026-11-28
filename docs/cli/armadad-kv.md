@@ -5,14 +5,14 @@
 [All commands](armadad.md)
 
 kv runs this server's member of armada-kv, Armada's own store of the control
-plane's state (ADR 0057), on a cluster made with `armadad init` or whose state
-moved there from etcd. systemd starts it as armada-kv.service on such a cluster's
-servers. It works the member
-out as the server does (name, data in kv/, addresses, certificate), listens on the
-server's private IP only (7445 for the store's API, 7446 for the other members),
-TLS 1.3 with the cluster's member certificates on both, and stops in order on
-SIGTERM. It refuses while another process holds the member. On a server whose
-state is in etcd it exits at once (status 78) and armada-kv.service stays stopped.
+plane's state (ADR 0057). systemd starts it as armada-kv.service on every server
+machine. It works the member out as the server does (name, data in kv/,
+addresses, certificate), listens on the server's private IP only (7445 for the
+store's API, 7446 for the other members), TLS 1.3 with the cluster's member
+certificates on both, and stops in order on SIGTERM. It refuses while another
+process holds the member. On a server whose state moved from etcd it first
+removes etcd.moved/ and armada-etcd.service. A server still on etcd, which this
+release does not run, is refused (status 78, armada-kv.service stays stopped).
 Flags it does not know (the server's, from ARMADA_SERVER_FLAGS) are ignored.
 
 ```
@@ -22,7 +22,7 @@ armadad kv [flags]
 Examples:
 
 ```bash
-sudo systemctl enable --now armada-kv armada-server   # a server of a cluster on armada-kv
+sudo systemctl enable --now armada-kv armada-server   # after init or server join
 sudo systemctl status armada-kv
 sudo armadad kv --data-dir /var/lib/armada            # in the foreground
 ```

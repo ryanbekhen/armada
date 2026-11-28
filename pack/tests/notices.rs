@@ -50,11 +50,20 @@ fn lock_pins_every_program() {
         }
     }
     // crun runs every container (ADR 0056).
-    for f in ["crun", "tini", "etcd", "etcdutl"] {
+    for f in ["crun", "tini"] {
         assert!(files.contains(f), "{f} is not in the pack");
     }
-    for f in ["containerd", "containerd-shim-runc-v2", "runc"] {
-        assert!(!files.contains(f), "{f} left the pack (ADR 0046, ADR 0056)");
+    for f in [
+        "containerd",
+        "containerd-shim-runc-v2",
+        "runc",
+        "etcd",
+        "etcdutl",
+    ] {
+        assert!(
+            !files.contains(f),
+            "{f} left the pack (ADR 0046, ADR 0056, ADR 0057)"
+        );
     }
     // Armada's own four programs join them.
     assert!(
@@ -62,10 +71,6 @@ fn lock_pins_every_program() {
         "{} files, the pack allows {MAX_PACK_FILES}",
         files.len() + 4
     );
-    let etcd = lock.artifact("etcd").expect("etcd");
-    assert!(etcd.module_licenses, "etcd's modules' licenses ship");
-    let api = etcd.api_module.as_ref().expect("etcd's API module");
-    assert!(api.h1.starts_with("h1:"), "{}", api.h1);
 }
 
 /// A program under the GPL ships its complete corresponding source and
@@ -214,9 +219,8 @@ fn linked_libraries_ship_their_source() {
     }
     // The pure Go programs link no C library (CGO_ENABLED=0 in their
     // build information).
-    for program in ["etcd", "cni-plugins"] {
-        assert!(lock.artifact(program).expect(program).linked.is_empty());
-    }
+    let cni = lock.artifact("cni-plugins").expect("cni-plugins");
+    assert!(cni.linked.is_empty());
 }
 
 #[test]

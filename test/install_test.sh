@@ -55,10 +55,20 @@ grep -q "$WORK/good/prefix/bin/armadad server" "$WORK/good/units/armada-server.s
 	fail "unit does not point at the installed binary"
 grep -q "$WORK/good/prefix/bin/armadad runtime" "$WORK/good/units/armada-runtime.service" ||
 	fail "runtime unit not installed"
-grep -q "$WORK/good/prefix/bin/armadad etcd" "$WORK/good/units/armada-etcd.service" ||
-	fail "etcd unit not installed"
 grep -q "$WORK/good/prefix/bin/armadad kv" "$WORK/good/units/armada-kv.service" ||
 	fail "armada-kv unit not installed"
+[ ! -e "$WORK/good/units/armada-etcd.service" ] || fail "etcd unit installed"
+
+# A server still on etcd is refused (ADR 0057): it takes v0.1.0-beta.4 first.
+mkdir -p "$WORK/onetcd/data/etcd"
+if install_from "$WORK/good" onetcd ARMADA_DATA_DIR="$WORK/onetcd/data"; then
+	fail "a server still on etcd was upgraded"
+fi
+grep -q "upgrade it to v0.1.0-beta.4" "$WORK/onetcd.log" || fail "the refusal does not say to go through v0.1.0-beta.4"
+[ ! -e "$WORK/onetcd/prefix/bin/armadad" ] || fail "a server still on etcd got the binary"
+# One whose state moved (kv/ beside etcd.moved/ or a leftover etcd/) is not.
+mkdir -p "$WORK/moved/data/etcd" "$WORK/moved/data/kv"
+install_from "$WORK/good" moved ARMADA_DATA_DIR="$WORK/moved/data" || fail "a moved server was refused"
 [ "$(stat -c %a "$WORK/good/prefix/bin/armadad")" = 755 ] || fail "binary mode"
 # armada and armadad are separate files.
 [ ! -L "$WORK/good/prefix/bin/armada" ] || fail "armada is a link"

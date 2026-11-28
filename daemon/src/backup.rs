@@ -1,5 +1,5 @@
 //! Archives of a control plane: a snapshot of its
-//! etcd keyspace, the secrets master key, the cluster CA, the server
+//! armada-kv keyspace (ADR 0057), the secrets master key, the cluster CA, the server
 //! certificate, and the embedded agent's identity, with a manifest of
 //! their SHA-256s first. The layout, the manifest, the file modes, the
 //! limits, and every check of a restore are fixed, so an archive any
@@ -7,13 +7,13 @@
 //!
 //! A restore treats the archive as untrusted input: only known file names
 //! are extracted, sizes are capped, every file is checked against the
-//! manifest, and the result is verified (in a scratch member of the
-//! pack's etcd, state.rs) before it replaces anything.
+//! manifest, and the result is verified (in a scratch armada-kv member,
+//! state.rs) before it replaces anything. Backups of a server on etcd
+//! (format 3, `etcd.snapshot`) are refused: this release runs no etcd.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::IpAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -23,13 +23,14 @@ use armada_store::client::Client;
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{Created, Manifest};
-use crate::state::{self, Programs};
-use crate::{netutil, pack};
+use crate::pack;
+use crate::state;
 
-/// The data directory's files a backup covers.
+/// etcd's snapshot, the state of a backup of format 3, which this release
+/// refuses.
 pub const FILE_STATE: &str = "etcd.snapshot";
-/// The state of a server whose store is armada-kv (ADR 0057), in place of
-/// FILE_STATE.
+/// The data directory's files a backup covers: first the state, armada-kv's
+/// snapshot (ADR 0057).
 pub const FILE_KV_STATE: &str = "kv.snapshot";
 /// What a manifest of an armada-kv backup names as its state.
 pub const STATE_KV: &str = "kv";
@@ -41,22 +42,24 @@ pub const FILE_SERVER_KEY: &str = "server.key";
 pub const FILE_NODE_CERT: &str = "node.crt";
 pub const FILE_NODE_KEY: &str = "node.key";
 pub const FILE_AGENT: &str = "agent.json";
-pub const DIR_ETCD: &str = "etcd";
 
-/// Where the control plane's records live in etcd.
+/// Where the control plane's records live in the state.
 pub const ETCD_PREFIX: &str = "/armada/";
 pub const META_MASTER_KEY: &str = "master_key_id";
 const MANIFEST_NAME: &str = "manifest.json";
-/// format 3: ACME certificates live in etcd, so in FILE_STATE.
-const FORMAT: i64 = 3;
+/// format 3: etcd's snapshot (FILE_STATE), which v0.1.0-beta.4 restores
+/// and this release refuses.
+const FORMAT_ETCD: i64 = 3;
 /// format 4: the state is armada-kv's snapshot (FILE_KV_STATE), and the
 /// manifest says so (state "kv"); a release that knows format 3 only
 /// refuses it.
 const FORMAT_KV: i64 = 4;
+/// What a restore of an etcd backup is told.
+const ETCD_BACKUP: &str = "backup format 3 holds etcd's state, which this release does not run: restore it with v0.1.0-beta.4, let the state move to armada-kv there, and back it up again";
 
 /// Required files are in every backup; Optional ones when they exist.
 pub const REQUIRED: [&str; 6] = [
-    FILE_STATE,
+    FILE_KV_STATE,
     FILE_MASTER_KEY,
     FILE_CA_CERT,
     FILE_CA_KEY,
@@ -116,9 +119,9 @@ fn server_name(cert_pem: &[u8]) -> Result<String, String> {
 /// every file hashed.
 pub async fn prepare(data_dir: &str, c: &Client) -> Result<Staged, String> {
     let dd = Path::new(data_dir);
-    // A server whose state is in armada-kv (ADR 0057) backs up its
-    // snapshot, checked in a scratch member in this process.
-    let kv = crate::kvmember::is_kv(data_dir);
+    // armada-kv's snapshot (ADR 0057), checked in a scratch member in this
+    // process.
+    state::check_not_etcd(data_dir)?;
     check_private(dd)?;
     for name in &REQUIRED[1..] {
         let p = join(dd, name);
@@ -135,7 +138,7 @@ pub async fn prepare(data_dir: &str, c: &Client) -> Result<Staged, String> {
         files: Vec::new(),
         tmp: tmp.clone(),
     };
-    let state_file = if kv { FILE_KV_STATE } else { FILE_STATE };
+    let state_file = FILE_KV_STATE;
     let snap = join(&tmp, state_file);
     write_snapshot(c, &snap).await?;
     let ca_pem = read_private(&join(dd, FILE_CA_CERT))?;
@@ -145,13 +148,9 @@ pub async fn prepare(data_dir: &str, c: &Client) -> Result<Staged, String> {
     let name = server_name(&srv)?;
     // The snapshot is checked the way a restore checks it, so a backup
     // that cannot be restored fails now rather than when it is needed.
-    let info = if kv {
-        state::inspect_kv(&snap, &tmp, &name).await
-    } else {
-        let programs = Programs::find(&tmp).map_err(|e| format!("verify snapshot: {e}"))?;
-        state::inspect(&programs, &snap, &tmp, &name).await
-    }
-    .map_err(|e| format!("verify snapshot: {e}"))?;
+    let info = state::inspect_kv(&snap, &tmp, &name)
+        .await
+        .map_err(|e| format!("verify snapshot: {e}"))?;
 
     st.files.push((state_file.to_string(), snap));
     for name in REQUIRED[1..].iter().chain(OPTIONAL.iter()) {
@@ -171,12 +170,8 @@ pub async fn prepare(data_dir: &str, c: &Client) -> Result<Staged, String> {
         files.insert(name.clone(), hash_file(src)?);
     }
     st.m = Manifest {
-        format: if kv { FORMAT_KV } else { FORMAT },
-        state: if kv {
-            STATE_KV.to_string()
-        } else {
-            String::new()
-        },
+        format: FORMAT_KV,
+        state: STATE_KV.to_string(),
         armada_version: armada_client::commands::version::get().version.to_string(),
         created: Created::utc(now),
         schema: info.schema,
@@ -238,9 +233,8 @@ fn write_new(dst: &Path, r: &mut dyn Read, mut h: Option<&mut Sha256>) -> Result
     Ok(())
 }
 
-/// The member's snapshot of the keyspace (etcd's, or armada-kv's in its
-/// own format; each ending with its SHA-256, which a restore verifies)
-/// into a new file.
+/// The member's snapshot of the keyspace (armada-kv's own format, ending
+/// with its SHA-256, which a restore verifies) into a new file.
 async fn write_snapshot(c: &Client, dst: &Path) -> Result<(), String> {
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -251,14 +245,14 @@ async fn write_snapshot(c: &Client, dst: &Path) -> Result<(), String> {
     let mut stream = c
         .snapshot()
         .await
-        .map_err(|e| format!("etcd snapshot: {e}"))?;
+        .map_err(|e| format!("state snapshot: {e}"))?;
     loop {
         match stream.message().await {
             Ok(Some(r)) => f
                 .write_all(&r.blob)
-                .map_err(|e| format!("etcd snapshot: {}", errno("write", dst, &e)))?,
+                .map_err(|e| format!("state snapshot: {}", errno("write", dst, &e)))?,
             Ok(None) => break,
-            Err(e) => return Err(format!("etcd snapshot: {}", e.message())),
+            Err(e) => return Err(format!("state snapshot: {}", e.message())),
         }
     }
     f.sync_all().map_err(|e| errno("sync", dst, &e))
@@ -376,13 +370,6 @@ impl Drop for Restorer {
     }
 }
 
-/// The member a restore turns the snapshot into: its address (None: the
-/// server certificate's) and peer port.
-pub struct Member {
-    pub addr: Option<IpAddr>,
-    pub peer_port: u16,
-}
-
 const ENDED: &str = "the restore has ended";
 
 impl Restorer {
@@ -420,11 +407,6 @@ impl Restorer {
         })
     }
 
-    /// The parent of the data directory, where the programs go.
-    fn parent(&self) -> PathBuf {
-        PathBuf::from(crate::gopath::dir(&self.data_dir.to_string_lossy()))
-    }
-
     /// Add: one file of the backup, size bytes read from r.
     pub fn add(&mut self, name: &str, size: i64, r: &mut dyn Read) -> Result<(), String> {
         let Some(tmp) = self.tmp.clone() else {
@@ -446,14 +428,16 @@ impl Restorer {
                 .read_to_end(&mut b)
                 .map_err(|e| format!("manifest: {}", io_text(&e)))?;
             let m = Manifest::decode(&b).map_err(|e| format!("manifest: {e}"))?;
-            if m.format != FORMAT && m.format != FORMAT_KV {
+            if m.format == FORMAT_ETCD && m.state.is_empty() {
+                return Err(ETCD_BACKUP.to_string());
+            }
+            if m.format != FORMAT_KV {
                 return Err(format!(
-                    "backup format {} is not supported (want {FORMAT} or {FORMAT_KV})",
+                    "backup format {} is not supported (want {FORMAT_KV})",
                     m.format
                 ));
             }
-            let want = if m.format == FORMAT_KV { STATE_KV } else { "" };
-            if m.state != want {
+            if m.state != STATE_KV {
                 return Err(format!(
                     "manifest: backup format {} cannot hold state {}",
                     m.format,
@@ -463,7 +447,12 @@ impl Restorer {
             self.m = m;
             return Ok(());
         }
-        if !REQUIRED.contains(&name) && !OPTIONAL.contains(&name) && name != FILE_KV_STATE {
+        if name == FILE_STATE {
+            // etcd's snapshot, whichever comes first of it and the
+            // manifest (a repository's snapshot lists files by name).
+            return Err(ETCD_BACKUP.to_string());
+        }
+        if !REQUIRED.contains(&name) && !OPTIONAL.contains(&name) {
             return Err(format!(
                 "unexpected entry {} in backup",
                 armada_spec::go::quote(name)
@@ -472,7 +461,7 @@ impl Restorer {
         if self.sums.contains_key(name) {
             return Err(format!("duplicate entry {}", armada_spec::go::quote(name)));
         }
-        let limit = if name == FILE_STATE || name == FILE_KV_STATE {
+        let limit = if name == FILE_KV_STATE {
             MAX_STATE_SIZE
         } else {
             MAX_FILE_SIZE
@@ -491,7 +480,7 @@ impl Restorer {
 
     /// Finish: the files verified, the snapshot turned into the data of the
     /// member, and everything moved into the data directory.
-    pub async fn finish(mut self, member: Member) -> Result<Manifest, String> {
+    pub async fn finish(mut self) -> Result<Manifest, String> {
         let Some(tmp) = self.tmp.clone() else {
             return Err(ENDED.to_string());
         };
@@ -499,37 +488,11 @@ impl Restorer {
             return Err("not an Armada backup: no manifest".to_string());
         }
         let m = self.m.clone();
-        let programs = verify(&self.parent(), &tmp, &m, &self.sums).await?;
-        if m.state == STATE_KV {
-            // A new single-member armada-kv store, laid out as a kv
-            // server's member directory (ADR 0057).
-            let snap = join(&tmp, FILE_KV_STATE);
-            state::restore_kv(&snap, &join(&tmp, crate::agentconfig::DIR_KV))?;
-            fs::remove_file(&snap).map_err(|e| errno("remove", &snap, &e))?;
-            return self.place(tmp, m);
-        }
-        let Some(programs) = programs else {
-            return Err("no etcd program to restore the snapshot with".to_string());
-        };
-        let srv = read_private(&join(&tmp, FILE_SERVER_CERT))?;
-        let leaf = parse_cert_pem(&srv).map_err(|e| e.to_string())?;
-        let name = match leaf.identity() {
-            Ok(id) if id.kind == armada_pki::KIND_SERVER => id.name,
-            _ => return Err("server certificate has no server identity".to_string()),
-        };
-        // The member listens on the server's private IP.
-        let addr = member
-            .addr
-            .or_else(|| leaf.ip_addresses.first().map(netutil::unmap));
-        state::restore(
-            &programs,
-            &join(&tmp, FILE_STATE),
-            &join(&tmp, DIR_ETCD),
-            &name,
-            addr,
-            member.peer_port,
-        )?;
-        let snap = join(&tmp, FILE_STATE);
+        verify(&tmp, &m, &self.sums).await?;
+        // A new single-member armada-kv store, laid out as a server's
+        // member directory (ADR 0057).
+        let snap = join(&tmp, FILE_KV_STATE);
+        state::restore_kv(&snap, &join(&tmp, crate::agentconfig::DIR_KV))?;
         fs::remove_file(&snap).map_err(|e| errno("remove", &snap, &e))?;
         self.place(tmp, m)
     }
@@ -593,15 +556,8 @@ fn write_file(dir: &Path, name: &str, r: &mut dyn Read, size: i64) -> Result<Str
     Ok(pack::hex(&h.finalize()))
 }
 
-/// verify: the extracted files against the manifest and each other; the
-/// programs the snapshot was checked with (found below base), for the
-/// restore.
-async fn verify(
-    base: &Path,
-    dir: &Path,
-    m: &Manifest,
-    sums: &BTreeMap<String, String>,
-) -> Result<Option<Programs>, String> {
+/// verify: the extracted files against the manifest and each other.
+async fn verify(dir: &Path, m: &Manifest, sums: &BTreeMap<String, String>) -> Result<(), String> {
     let files = m.files.clone().unwrap_or_default();
     for (name, want) in &files {
         match sums.get(name) {
@@ -619,16 +575,10 @@ async fn verify(
             return Err(format!("{name} is not listed in the manifest"));
         }
     }
-    let kv = m.state == STATE_KV;
-    let state_file = if kv { FILE_KV_STATE } else { FILE_STATE };
-    for name in std::iter::once(state_file).chain(REQUIRED[1..].iter().copied()) {
+    for name in REQUIRED {
         if !sums.contains_key(name) {
             return Err(format!("backup has no {name}"));
         }
-    }
-    let other = if kv { FILE_STATE } else { FILE_KV_STATE };
-    if sums.contains_key(other) {
-        return Err(format!("unexpected entry {other} in backup"));
     }
     if m.schema > armada_store::SCHEMA {
         return Err(format!(
@@ -651,15 +601,9 @@ async fn verify(
     leaf.verify(&ca.cert, None, ExtKeyUsage::Any, SystemTime::now())
         .map_err(|e| format!("server certificate is not signed by the cluster CA: {e}"))?;
     let name = server_name(&srv_cert)?;
-    let (programs, info) = if kv {
-        let info = state::inspect_kv(&join(dir, FILE_KV_STATE), dir, &name).await;
-        (None, info)
-    } else {
-        let programs = Programs::find(base).map_err(|e| format!("state snapshot: {e}"))?;
-        let info = state::inspect(&programs, &join(dir, FILE_STATE), dir, &name).await;
-        (Some(programs), info)
-    };
-    let info = info.map_err(|e| format!("state snapshot: {e}"))?;
+    let info = state::inspect_kv(&join(dir, FILE_KV_STATE), dir, &name)
+        .await
+        .map_err(|e| format!("state snapshot: {e}"))?;
     if info.listen.is_empty() {
         return Err(format!(
             "the state has no control plane node {name}; not a backup of this server"
@@ -674,15 +618,11 @@ async fn verify(
             info.master_key_id
         ));
     }
-    Ok(programs)
+    Ok(())
 }
 
 /// Restore: a gzipped tar archive read from r into data_dir.
-pub async fn restore_archive(
-    r: &mut dyn Read,
-    data_dir: &str,
-    member: Member,
-) -> Result<Manifest, String> {
+pub async fn restore_archive(r: &mut dyn Read, data_dir: &str) -> Result<Manifest, String> {
     let mut rs = Restorer::new(data_dir)?;
     let gz = armada_node::volume::gzip::Reader::new(io::BufReader::new(r))
         .map_err(|e| format!("not a backup archive: {}", gzip_text(&e)))?;
@@ -710,7 +650,7 @@ pub async fn restore_archive(
         }
         rs.add(&name, hdr.size, &mut tr)?;
     }
-    rs.finish(member).await
+    rs.finish().await
 }
 
 fn gzip_text(e: &io::Error) -> String {
@@ -813,7 +753,6 @@ mod kv_tests {
             schema: armada_store::SCHEMA,
             version: "test".into(),
             created_at: armada_spec::gotime::Time::zero(),
-            kv_peer_url: String::new(),
         })
         .await
         .unwrap();
@@ -840,20 +779,13 @@ mod kv_tests {
         node.close().await;
 
         let restored = b.join("restored");
-        let m = restore_archive(
-            &mut archive.as_slice(),
-            &restored.to_string_lossy(),
-            Member {
-                addr: None,
-                peer_port: 7446,
-            },
-        )
-        .await
-        .unwrap();
+        let m = restore_archive(&mut archive.as_slice(), &restored.to_string_lossy())
+            .await
+            .unwrap();
         assert_eq!(m.state, STATE_KV);
         let kv = restored.join(crate::agentconfig::DIR_KV);
         assert!(kv.join(armada_kv::node::DB_FILE).is_file());
-        assert!(!restored.join(DIR_ETCD).exists());
+        assert!(!restored.join(crate::agentconfig::DIR_ETCD).exists());
         assert!(!restored.join(FILE_KV_STATE).exists());
         assert!(crate::kvmember::is_kv(&restored.to_string_lossy()));
         // The restored store holds the state, its member alone.
@@ -906,14 +838,7 @@ mod kv_tests {
         let mj = m.to_json();
         rs.add(MANIFEST_NAME, mj.len() as i64, &mut mj.as_bytes())
             .unwrap();
-        let err = rs
-            .finish(Member {
-                addr: None,
-                peer_port: 7446,
-            })
-            .await
-            .err()
-            .unwrap();
+        let err = rs.finish().await.err().unwrap();
         assert!(err.contains("SHA-256"), "{err}");
         assert!(!b.join("restored").join("kv").exists());
         // A kv archive's manifest must say so, and the other way round.
@@ -926,5 +851,16 @@ mod kv_tests {
             .err()
             .unwrap();
         assert!(err.contains("cannot hold state"), "{err}");
+        // etcd's backups (format 3) are refused: this release runs no etcd.
+        let mut etcd = staged.m.clone();
+        etcd.format = FORMAT_ETCD;
+        etcd.state = String::new();
+        let mut rs = Restorer::new(&b.join("restored3").to_string_lossy()).unwrap();
+        let ej = etcd.to_json();
+        let err = rs
+            .add(MANIFEST_NAME, ej.len() as i64, &mut ej.as_bytes())
+            .err()
+            .unwrap();
+        assert_eq!(err, ETCD_BACKUP);
     }
 }

@@ -1,13 +1,11 @@
 //! The store's recordings replayed: testdata/<test>.jsonl holds every
 //! call with its arguments, the recorded answer, and the keys it wrote or
-//! deleted. Here armada-store-parity runs the same calls on the pinned etcd
-//! (`make store-replay`: scripts/etcd-cache.sh puts it in .cache/etcd, or
-//! ARMADA_ETCD_DIR names it), and after each call its answer (normalized)
-//! and its whole keyspace must equal the recorded ones.
+//! deleted. Here armada-store-parity runs the same calls on armada-kv (ADR
+//! 0057), a member started in this process on a Unix socket, and after
+//! each call its answer (normalized) and its whole keyspace must equal the
+//! recorded ones: the recordings are etcd's behaviour, the API armada-kv
+//! serves, so any difference is armada-kv's bug.
 //!
-//! With ARMADA_STORE_BACKEND=kv the same cases run on armada-kv (ADR 0057)
-//! instead, a member started in this process on a Unix socket: the
-//! recordings are etcd's behaviour, so any difference is armada-kv's bug.
 //! With ARMADA_STORE_BACKEND=kv3 they run on a cluster of three armada-kv
 //! members in this process (Raft between them on Unix sockets), the
 //! client calling a follower: every write and read goes through the
@@ -29,70 +27,35 @@ use armada_store::Client;
 use armada_store::client::op;
 use serde_json::{Value, json};
 
-/// The member the replay runs on: the pinned etcd as a process, or an
-/// armada-kv member on a thread of its own.
-enum Backend {
-    Etcd(Child),
-    Kv {
-        stop: Option<tokio::sync::oneshot::Sender<()>>,
-        thread: Option<std::thread::JoinHandle<()>>,
-    },
-}
-
-/// A member on Unix sockets in a directory of the build's, without TLS, as
-/// `armadad backup` runs a scratch member.
+/// The armada-kv members the replay runs on, served on a Unix socket in a
+/// directory of the build's, without TLS, as `armadad backup` runs a
+/// scratch member, from a thread of their own until dropped.
 struct Member {
-    backend: Backend,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
     dir: PathBuf,
 }
 
 impl Drop for Member {
     fn drop(&mut self) {
-        match &mut self.backend {
-            Backend::Etcd(child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            Backend::Kv { stop, thread } => {
-                if let Some(s) = stop.take() {
-                    let _ = s.send(());
-                }
-                if let Some(t) = thread.take() {
-                    let _ = t.join();
-                }
-            }
+        if let Some(s) = self.stop.take() {
+            let _ = s.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-/// How many armada-kv members the replay runs on (ARMADA_STORE_BACKEND=kv:
-/// one, kv3: three), or 0 for etcd (unset or `etcd`).
+/// How many armada-kv members the replay runs on: one (unset or `kv`), or
+/// three (`kv3`).
 fn kv_members() -> usize {
     match std::env::var("ARMADA_STORE_BACKEND").as_deref() {
-        Ok("kv") => 1,
+        Ok("kv") | Ok("") | Err(_) => 1,
         Ok("kv3") => 3,
-        Ok("etcd") | Ok("") | Err(_) => 0,
-        Ok(other) => panic!("ARMADA_STORE_BACKEND={other}: kv, kv3, or etcd"),
+        Ok(other) => panic!("ARMADA_STORE_BACKEND={other}: kv or kv3"),
     }
-}
-
-fn on_kv() -> bool {
-    kv_members() > 0
-}
-
-fn etcd_program() -> PathBuf {
-    let dir = match std::env::var_os("ARMADA_ETCD_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../.cache/etcd"),
-    };
-    let p = dir.join("etcd");
-    assert!(
-        p.is_file(),
-        "{} is missing: run sh scripts/etcd-cache.sh (make store-replay does), or set ARMADA_ETCD_DIR",
-        p.display()
-    );
-    p
 }
 
 impl Member {
@@ -104,33 +67,7 @@ impl Member {
         if kv_members() == 3 {
             return Member::start_kv3(dir);
         }
-        if on_kv() {
-            return Member::start_kv(dir);
-        }
-        let peer = "https://127.0.0.1:2380";
-        // Relative paths: a socket's address holds at most 108 bytes.
-        let child = Command::new(etcd_program())
-            .current_dir(&dir)
-            .args(["--name", "replay", "--data-dir", "data"])
-            .args(["--listen-client-urls", "unix://client.sock"])
-            .args(["--advertise-client-urls", "unix://client.sock"])
-            .args(["--listen-peer-urls", "unix://peer.sock"])
-            .args(["--initial-advertise-peer-urls", peer])
-            .arg("--initial-cluster")
-            .arg(format!("replay={peer}"))
-            .args(["--initial-cluster-token", "armada"])
-            // The store's transactions hold up to 4096 operations.
-            .args(["--max-txn-ops", "4096", "--unsafe-no-fsync"])
-            .args(["--enable-grpc-gateway=false", "--log-level", "error"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start etcd");
-        Member {
-            backend: Backend::Etcd(child),
-            dir,
-        }
+        Member::start_kv(dir)
     }
 
     /// An armada-kv member in dir/data, served on dir/client.sock until
@@ -161,10 +98,8 @@ impl Member {
             });
         });
         Member {
-            backend: Backend::Kv {
-                stop: Some(stop),
-                thread: Some(thread),
-            },
+            stop: Some(stop),
+            thread: Some(thread),
             dir,
         }
     }
@@ -258,10 +193,8 @@ impl Member {
             });
         });
         Member {
-            backend: Backend::Kv {
-                stop: Some(stop),
-                thread: Some(thread),
-            },
+            stop: Some(stop),
+            thread: Some(thread),
             dir,
         }
     }
@@ -273,19 +206,10 @@ impl Member {
     async fn ready(&mut self) -> Client {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            match &mut self.backend {
-                Backend::Etcd(child) => {
-                    if let Ok(Some(st)) = child.try_wait() {
-                        panic!("etcd exited: {st}");
-                    }
-                }
-                Backend::Kv { thread, .. } => {
-                    assert!(
-                        !thread.as_ref().is_some_and(|t| t.is_finished()),
-                        "armada-kv stopped"
-                    );
-                }
-            }
+            assert!(
+                !self.thread.as_ref().is_some_and(|t| t.is_finished()),
+                "armada-kv stopped"
+            );
             if self.socket().exists() {
                 let c = Client::connect_unix(&self.socket()).expect("connect");
                 if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(3), c.status()).await {
@@ -663,10 +587,10 @@ fn recordings_replay() {
     eprintln!(
         "replayed {calls} calls of {} recordings on {}",
         files.len(),
-        match kv_members() {
-            0 => "etcd",
-            1 => "armada-kv",
-            _ => "three armada-kv members",
+        if kv_members() == 1 {
+            "armada-kv"
+        } else {
+            "three armada-kv members"
         }
     );
 }

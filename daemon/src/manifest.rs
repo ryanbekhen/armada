@@ -19,7 +19,8 @@ pub struct Manifest {
     pub master_key_id: String,
     pub ca_fingerprint: String,
     /// The store the state snapshot is of (ADR 0057): "kv" for armada-kv
-    /// (format 4), empty for etcd (format 3, which names none).
+    /// (format 4), empty for etcd (format 3, which names none and this
+    /// release refuses).
     pub state: String,
     /// name → SHA-256 (hex); None is a nil map.
     pub files: Option<BTreeMap<String, String>>,

@@ -114,24 +114,6 @@
       }
     },
     {
-      "name": "etcd",
-      "version": "3.7.4",
-      "url": "https://github.com/etcd-io/etcd/releases/download/v3.7.4/etcd-v3.7.4-linux-{arch}.tar.gz",
-      "sha256": {
-        "amd64": "a0d47d07d081c12611fe69dc81a16ae8dd758401c0fe3a83d508823a1dac558e",
-        "arm64": "3f5d12a3b4119141bd5bc80a0a895100d049d6c85a2c76b1bb767204a899024a"
-      },
-      "files": {
-        "etcd-v3.7.4-linux-{arch}/etcd": "etcd",
-        "etcd-v3.7.4-linux-{arch}/etcdutl": "etcdutl"
-      },
-      "moduleLicenses": true,
-      "apiModule": {
-        "path": "go.etcd.io/etcd/api/v3",
-        "h1": "h1:XeVz+kb/YqdiWbXeO1XioYKKUxgzSIdPi9/cTl6kmZw="
-      }
-    },
-    {
       "name": "tini",
       "version": "0.19.0",
       "url": "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-{arch}",

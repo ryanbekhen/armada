@@ -182,7 +182,7 @@ pub struct Finding {
     pub id: String,
     pub aliases: BTreeSet<String>,
     pub severity: String,
-    /// Where, by what: "etcd 3.7.4", "github.com/x/y v1.2.3", "Go
+    /// Where, by what: "cni-plugins 1.10.0", "github.com/x/y v1.2.3", "Go
     /// standard library go1.26.11".
     pub affects: BTreeMap<String, Affect>,
     pub fixed: String,
@@ -397,7 +397,7 @@ fn osv_fixed_version(v: &OsvVuln, module: &str, version: &str) -> String {
 }
 
 /// The Go module path's repository: "github.com/owner/repo", or the
-/// first two elements elsewhere ("go.etcd.io/etcd").
+/// first two elements elsewhere ("golang.org/x/net" is "golang.org/x").
 fn repo_root(path: &str) -> String {
     let n = if path.starts_with("github.com/") {
         3
@@ -819,7 +819,7 @@ impl Report {
         }
         s.push_str(
             "\nGitHub's security advisories of each program's repository are checked for \
-             every program; the Go programs (the CNI plugins, etcd) also through OSV, \
+             every program; the Go programs (the CNI plugins) also through OSV, \
              for their own module, every module their build information names, and the Go \
              standard library they were built with. An advisory in a module or in the \
              standard library may not reach code the program runs: read it before acting. \
@@ -1334,7 +1334,7 @@ mod tests {
             programs: programs.map(|p| p.iter().map(|p| p.to_string()).collect()),
         };
         let finding = |id: &str, alias: &str, a: Affect| Finding {
-            artifact: "etcd".into(),
+            artifact: "cni-plugins".into(),
             id: id.into(),
             aliases: [alias.to_string()].into(),
             severity: "unrated".into(),
@@ -1348,14 +1348,17 @@ mod tests {
         let mut found = Vec::new();
         merge(
             &mut found,
-            finding("GHSA-a", "GO-b", affect(&[], Some(&["etcd"]))),
+            finding("GHSA-a", "GO-b", affect(&[], Some(&["bridge"]))),
         );
         merge(
             &mut found,
-            finding("GO-b", "GHSA-a", affect(&["m/p"], Some(&["etcdutl"]))),
+            finding("GO-b", "GHSA-a", affect(&["m/p"], Some(&["host-local"]))),
         );
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].affects_text(), ["m v1.0.0 [m/p] in etcd, etcdutl"]);
+        assert_eq!(
+            found[0].affects_text(),
+            ["m v1.0.0 [m/p] in bridge, host-local"]
+        );
         assert_eq!(found[0].fixed, "m 1.0.1");
         assert_eq!(found[0].aliases, ["GO-b".to_string()].into());
         merge(&mut found, finding("GO-b", "", affect(&[], None)));

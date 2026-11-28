@@ -58,7 +58,7 @@ for f in $files; do
 		.github/workflows/pack-updates.yml) ;;
 	# Everything.
 	Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | deny.toml | Makefile | \
-		.github/workflows/ci.yml | scripts/ci-changes.sh | scripts/etcd-cache.sh) all=true ;;
+		.github/workflows/ci.yml | scripts/ci-changes.sh) all=true ;;
 	# Outside the workspace.
 	proto/gen/*) code=true proto_gen=true ;;
 	logger/*) code=true logger=true release=true && add pack ;;

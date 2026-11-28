@@ -9,8 +9,8 @@
 //! against the armadad
 //! built with the test-hooks feature, with the same stand-ins first in
 //! PATH (systemctl, cosign, timedatectl, ufw), the control plane's bucket
-//! (bucket.rs), a server's running member where the case has one
-//! (member.rs, the pinned etcd of ARMADA_ETCD_DIR), and doctor's clock at
+//! (bucket.rs), a server's armada-kv member where the case has one
+//! (member.rs: running, or seeded and stopped), and doctor's clock at
 //! the recorded time (ARMADA_DAEMON_TEST_NOW); its exit code, standard
 //! output and error, and every file left (describe.rs's collect) are
 //! compared with the recording.
@@ -22,7 +22,6 @@
 //! the recording as the one it must give: for a change of armadad's that is
 //! meant, after reading every
 //! difference it prints.
-//! Without ARMADA_ETCD_DIR the cases that need the pinned etcd are skipped.
 
 mod bucket;
 mod describe;
@@ -172,19 +171,6 @@ fn prepare(dir: &Path, tree: &[Value], blobs: &HashMap<String, Vec<u8>>, places:
     }
 }
 
-/// flock(LOCK_EX) on the member's database, as a running member holds it.
-fn hold_db(dir: &Path) -> std::fs::File {
-    use std::os::fd::AsRawFd;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(dir.join("data/etcd/data/member/snap/db"))
-        .unwrap();
-    // SAFETY: flock on a descriptor this function owns.
-    assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
-    f
-}
-
 struct Outcome {
     code: i32,
     stdout: String,
@@ -196,7 +182,6 @@ struct Run<'a> {
     bin: &'a str,
     work: PathBuf,
     standins: PathBuf,
-    etcd_dir: Option<PathBuf>,
     bucket: bucket::Bucket,
     bucket_objs: BTreeMap<String, Vec<u8>>,
     blobs: HashMap<String, Vec<u8>>,
@@ -211,7 +196,7 @@ impl Run<'_> {
         let dir = self.work.join("case");
         let state = case.get("state");
         let ports = state.map(|_| (free_port(), free_port()));
-        let mut pairs = vec![
+        let pairs = vec![
             ("{DIR}".to_string(), dir.display().to_string()),
             (
                 "{STANDINS}".to_string(),
@@ -220,9 +205,6 @@ impl Run<'_> {
             ("{BUCKET}".to_string(), self.bucket.addr.clone()),
             ("{PATH}".to_string(), RECORD_PATH.to_string()),
         ];
-        if let Some(e) = &self.etcd_dir {
-            pairs.push(("{ETCD_DIR}".to_string(), e.display().to_string()));
-        }
         let places = Places { pairs, ports };
         let tree = case
             .get("tree")
@@ -237,33 +219,30 @@ impl Run<'_> {
         } else {
             self.bucket.load(BTreeMap::new());
         }
-        let member = if flag(&state, "member") {
-            let etcd = self
-                .etcd_dir
-                .as_ref()
-                .ok_or("no ARMADA_ETCD_DIR")?
-                .join("etcd");
-            let conf = self.work.join("member.yaml");
-            Some(self.rt.block_on(member::Member::start(
-                &etcd,
+        // A running member; or, for a member that does not run
+        // (loopback), one seeded and stopped, which armadad opens itself.
+        let start = || {
+            self.rt.block_on(member::Member::start(
                 &dir.join("data"),
                 ports.unwrap(),
-                conf,
                 &self.master_key_id,
-            ))?)
+            ))
+        };
+        let member = if flag(&state, "member") {
+            Some(start()?)
         } else {
+            if flag(&state, "loopback") {
+                let m = start()?;
+                self.rt.block_on(m.close());
+            }
             None
         };
-        let held = flag(case, "holdDB").then(|| hold_db(&dir));
 
         let mut env: BTreeMap<String, String> = BTreeMap::new();
         if let Some(e) = case.get("env").and_then(Value::as_object) {
             for (k, v) in e {
                 env.insert(k.clone(), places.expand(v.as_str().unwrap_or("")));
             }
-        }
-        if self.etcd_dir.is_none() {
-            env.remove("ARMADA_DAEMON_TEST_ETCD_DIR");
         }
         let now = case.get("now").and_then(Value::as_i64).unwrap_or(0);
         env.insert("ARMADA_DAEMON_TEST_NOW".into(), now.to_string());
@@ -336,11 +315,10 @@ impl Run<'_> {
         let _ = feeder.join();
         let stdout = ro.join().unwrap();
         let stderr = describe::go_lossy(&re.join().unwrap());
-        drop(held);
-        if let Some(m) = &member {
+        if let Some(m) = member {
             self.rt.block_on(m.record(&dir))?;
+            self.rt.block_on(m.close());
         }
-        drop(member);
         let real_now = describe::unix_now();
         let stdout = if flag(&state, "archiveOut") {
             describe::describe_archive(&stdout, real_now)
@@ -461,15 +439,10 @@ fn run(filter: &str) -> i32 {
         std::fs::write(&p, body.as_str().unwrap()).unwrap();
         set_mode(&p, 0o755);
     }
-    let etcd_dir = std::env::var("ARMADA_ETCD_DIR")
-        .ok()
-        .filter(|d| Path::new(d).join("etcdutl").exists())
-        .map(|d| std::fs::canonicalize(d).unwrap());
     let r = Run {
         bin: env!("CARGO_BIN_EXE_armadad"),
         work: work.clone(),
         standins,
-        etcd_dir,
         bucket: bucket::Bucket::start(),
         bucket_objs,
         blobs,
@@ -485,20 +458,11 @@ fn run(filter: &str) -> i32 {
     let verbose = std::env::var("ARMADA_PARITY_VERBOSE").is_ok_and(|v| !v.is_empty());
     let update = std::env::var("ARMADA_PARITY_UPDATE").is_ok_and(|v| !v.is_empty());
     let mut wants: HashMap<String, Value> = HashMap::new();
-    let (mut ran, mut skipped, mut failed) = (0, 0, Vec::new());
+    let (mut ran, mut failed) = (0, Vec::new());
     for line in lines.clone() {
         let case: Value = serde_json::from_str(line).unwrap();
         let name = s(&case, "name").to_string();
         if !name.contains(filter) {
-            continue;
-        }
-        // The pinned etcd: for the armadad, or for the server's member.
-        if r.etcd_dir.is_none()
-            && case
-                .get("state")
-                .is_some_and(|st| flag(st, "etcd") || flag(st, "member"))
-        {
-            skipped += 1;
             continue;
         }
         ran += 1;
@@ -555,10 +519,7 @@ fn run(filter: &str) -> i32 {
         println!("{} case(s) recorded again", wants.len());
         return 0;
     }
-    println!(
-        "{ran} cases, {} failed, {skipped} skipped (no ARMADA_ETCD_DIR)",
-        failed.len()
-    );
+    println!("{ran} cases, {} failed", failed.len());
     if ran == 0 {
         println!("no case matches {filter:?}");
         return 1;

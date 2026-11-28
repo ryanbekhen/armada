@@ -15,8 +15,9 @@ instead of an archive: --snapshot names one (armadad backup list), latest by
 default. Both flags take a file (mode 0600) holding the URL or the key, or
 - for stdin (one of them). The snapshot is checked exactly like an archive.
 
-The state goes back into the store it was taken from: etcd's member, or a
-new armada-kv store of this server alone (ADR 0057).
+The state goes into a new armada-kv store of this server alone (ADR 0057).
+A backup of a server on etcd (format 3) is refused: restore it with
+v0.1.0-beta.4, where the state moves to armada-kv, and back it up again.
 
 ```
 armadad restore FILE | --backup-url FILE --backup-key FILE [--snapshot ID|latest] [flags]

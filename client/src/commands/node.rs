@@ -42,7 +42,7 @@ unexpired: these tokens last 10 minutes by default and at most an hour, and
 fn join_token_node(server: bool) -> Node {
     let mut long = JOIN_LONG.to_string();
     let (short, ttl, example, run): (&str, &str, &str, crate::cli::Run) = if server {
-        long.push_str("\n\nA server token hands the new server the cluster CA key and the secrets master\nkey: it lasts 15 minutes by default (10 over the leader's public address) and\nat most an hour.\n\nA server may join another site than the leader's (--site): its etcd member and\nAPI are reached over WireGuard between the sites. Every write waits for a\nmajority of servers, so keep the servers in one site, or in sites close\ntogether.");
+        long.push_str("\n\nA server token hands the new server the cluster CA key and the secrets master\nkey: it lasts 15 minutes by default (10 over the leader's public address) and\nat most an hour.\n\nA server may join another site than the leader's (--site): its armada-kv member\nand API are reached over WireGuard between the sites. Every write waits for a\nmajority of servers, so keep the servers in one site, or in sites close\ntogether.");
         (
             "Create a single-use token that adds a control plane server, and print the join command",
             "token lifetime (1m to 1h; default 15m, 10m over the leader's public address)",

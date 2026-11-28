@@ -4,7 +4,6 @@ pub mod agent;
 pub mod backup;
 pub mod doctor;
 pub mod endpoint;
-pub mod etcd;
 pub mod init;
 pub mod join;
 pub mod kv;

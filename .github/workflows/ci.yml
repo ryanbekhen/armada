@@ -119,8 +119,8 @@ jobs:
   # The tests of the members a change touches (with the command line
   # reference in docs/cli, which the client's and the daemon's clidoc tests
   # compare), then their replays of the recorded behaviour (make replays):
-  # the store's, the control plane's, and the daemon's on the pinned etcd,
-  # the agent's, and the client's.
+  # the store's, the control plane's, and the daemon's on armada-kv, the
+  # agent's, and the client's.
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'

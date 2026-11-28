@@ -6,7 +6,7 @@
 *.pem
 *.key
 
-# The pinned etcd (scripts/etcd-cache.sh) and the runtime packs `make
+# The downloads armada-pack caches and the runtime packs `make
 # runtime-bundle` builds.
 /.cache
 /build/

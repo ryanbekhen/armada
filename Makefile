@@ -18,8 +18,7 @@ VERSION_ENV = ARMADA_VERSION=$(VERSION) ARMADA_COMMIT=$(COMMIT) ARMADA_DATE=$(DA
 TEST_FEATURES = armada-node/test-hooks,$(REPLAY_FEATURES)
 
 # The replays: recorded behaviour replayed against the code (the store's
-# also on armada-kv, ADR 0057; the server's scenarios on armada-kv, then
-# on the pinned etcd too). The recordings under
+# and the server's on armada-kv, ADR 0057). The recordings under
 # each crate's tests/testdata are goldens: nothing writes them again, so a
 # change of behaviour changes them by hand. `make replays` runs them all in
 # one cargo run, so each crate is built once with one set of features;
@@ -57,7 +56,7 @@ build:
 
 # armada-pack (pack/, a workspace member that is never shipped) builds the
 # runtime pack from the pins in pack/lock.json: it downloads the pinned
-# crun, CNI plugins, tini, and etcd (ADR 0046, ADR 0055, ADR 0056) over
+# crun, CNI plugins, and tini (ADR 0046, ADR 0056) over
 # HTTPS, keeps each only when its SHA-256 matches, and packs them with
 # Armada's own programs below into build/pack/linux_<arch>.pack, which
 # daemon/build.rs embeds. Built with the release profile: it compresses
@@ -114,35 +113,25 @@ test:
 	cargo test --locked --workspace
 
 replays:
-	sh scripts/etcd-cache.sh
-	ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked \
+	cargo test --locked \
 		$(foreach r,$(REPLAYS),-p armada-$(r)) \
 		--features $(subst $(space),$(comma),$(strip $(foreach r,$(REPLAYS),$(REPLAY_FEATURE_$(r))))) \
 		$(addprefix --test ,$(sort $(foreach r,$(REPLAYS),$(REPLAY_TESTS_$(r)))))
-	$(if $(filter store,$(REPLAYS)),ARMADA_STORE_BACKEND=kv cargo test --locked -p armada-store --features armada-store/parity --test replay)
 	$(if $(filter store,$(REPLAYS)),ARMADA_STORE_BACKEND=kv3 cargo test --locked -p armada-store --features armada-store/parity --test replay)
-	$(if $(filter server,$(REPLAYS)),ARMADA_SCENARIO_STORE=etcd ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked -p armada-server --features armada-server/parity --test scenarios -- scenarios terms)
 
 # Each replay alone.
 
-# The store's calls, answers, and keyspaces on the pinned etcd, with the
-# Rust-only checks of two stores at once; then the same on armada-kv
-# (ADR 0057), whose behaviour must be etcd's: one member, then three
-# (Raft), the client calling a follower.
+# The store's calls, answers, and keyspaces (etcd's recorded behaviour) on
+# armada-kv (ADR 0057), with the Rust-only checks of two stores at once:
+# one member, then three (Raft), the client calling a follower.
 store-replay:
-	sh scripts/etcd-cache.sh
-	ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked -p armada-store --features armada-store/parity --test replay
 	ARMADA_STORE_BACKEND=kv cargo test --locked -p armada-store --features armada-store/parity --test replay
 	ARMADA_STORE_BACKEND=kv3 cargo test --locked -p armada-store --features armada-store/parity --test replay
 
 # The control plane's scenarios and terms against the server on
-# armada-kv (ADR 0057, the store of new clusters), with the state's moves
-# from the pinned etcd; then the scenarios and terms again on the pinned
-# etcd, the store of clusters not moved yet.
+# armada-kv (ADR 0057).
 server-scenarios:
-	sh scripts/etcd-cache.sh
-	ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked -p armada-server --features armada-server/parity --test scenarios
-	ARMADA_SCENARIO_STORE=etcd ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked -p armada-server --features armada-server/parity --test scenarios -- scenarios terms
+	cargo test --locked -p armada-server --features armada-server/parity --test scenarios
 
 # The agent's scenarios against its parity program with its fakes.
 agent-scenarios:
@@ -154,11 +143,11 @@ client-replay:
 	cargo test --locked -p armada-client --features armada-client/test-hooks --test parity
 
 # The daemon's cases against armadad with its test hooks, the
-# stand-ins, a stand-in bucket, and the pinned etcd; and what the log
-# writer stores (ARMADA_LOG_BIN=armada-log checks armada-log too).
+# stand-ins, a stand-in bucket, and armada-kv members in the test's
+# process; and what the log writer stores (ARMADA_LOG_BIN=armada-log
+# checks armada-log too).
 daemon-replay:
-	sh scripts/etcd-cache.sh
-	ARMADA_ETCD_DIR=$(CURDIR)/.cache/etcd cargo test --locked -p armada-daemon --features armada-daemon/test-hooks --test parity --test logwriter
+	cargo test --locked -p armada-daemon --features armada-daemon/test-hooks --test parity --test logwriter
 
 # haproxy -c on the configurations armada-node renders, with the pinned
 # image (needs docker, podman, or nerdctl; CI job haproxy).
@@ -194,11 +183,8 @@ runtime-bundle: logger shim dns node
 	$(PACK) bundle --arch amd64 --logger $(call LOGGER_OUT,x86_64) --shim $(call SHIM_OUT,x86_64) --dns $(call DNS_OUT,x86_64) --node $(call NODE_OUT,x86_64)
 	$(PACK) bundle --arch arm64 --logger $(call LOGGER_OUT,aarch64) --shim $(call SHIM_OUT,aarch64) --dns $(call DNS_OUT,aarch64) --node $(call NODE_OUT,aarch64)
 
-# The license files of every Go module the pack's etcd and etcdutl link
-# (their build information names each with its go.sum hash, which every
-# module zip from the Go module proxy is checked against), and crun's
-# license texts from its pinned source, into build/licenses-runtime:
-# release archives carry them as licenses/runtime.
+# crun's license texts from its pinned source, into
+# build/licenses-runtime: release archives carry them as licenses/runtime.
 runtime-licenses:
 	$(PACK) licenses --out build/licenses-runtime
 
@@ -246,15 +232,14 @@ docs:
 
 # armada-proto's code (proto/src/gen, ADR 0055) with the generators
 # proto/gen pins (its own Cargo.lock): Armada's protocol
-# (api/armada/v1/armada.proto), and etcd's protos vendored again
-# (proto/vendor) from etcd's API module at the version the pinned etcd
-# links (pack/lock.json, checked against its go.sum hash there; armada-pack
-# etcd-api). The code is checked in, so building it needs no protoc.
+# (api/armada/v1/armada.proto), and the subset of etcd's v3 API armada-kv
+# serves, from the protos vendored in proto/vendor (etcd v3.7.4's API
+# module, kept as they are since etcd left, ADR 0057). The code is checked
+# in, so building it needs no protoc.
 proto: proto-rust
 
 proto-rust:
-	dir=$$($(PACK) etcd-api --out .cache/etcd-api) && \
-		cargo run --locked -q --manifest-path proto/gen/Cargo.toml -- . "$$dir"
+	cargo run --locked -q --manifest-path proto/gen/Cargo.toml -- .
 
 clean:
 	rm -rf bin build/pack

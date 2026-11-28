@@ -29,8 +29,7 @@ use armada_node::net::diagnose::{self, CHECK_FAIL, CHECK_OK, CHECK_WARN};
 use armada_spec::go::Prefix;
 
 use crate::agentconfig::{
-    self, AgentConfig, DIR_ETCD, DIR_KV, FILE_AGENT, FILE_CA_KEY, FILE_SERVER_CERT,
-    RUNTIME_SUPERVISOR,
+    self, AgentConfig, DIR_KV, FILE_AGENT, FILE_CA_KEY, FILE_SERVER_CERT, RUNTIME_SUPERVISOR,
 };
 use crate::machine::{
     self, DEFAULT_CONTAINER_SUBNET, DEFAULT_RUNTIME, FILE_MASTER_KEY, FILE_MESH_CACHE,
@@ -48,7 +47,6 @@ const FAIL: &str = "FAIL";
 const CLUSTER_PORTS: [u16; 5] = [7443, 7444, 7445, 7446, 8404];
 const JOIN_PORT: u16 = 7444;
 const BRIDGE: &str = "armada0";
-const FILE_ETCD_KEY: &str = "etcd/member.key";
 const FILE_KV_KEY: &str = "kv/member.key";
 const FILE_KV_DB: &str = "kv/kv.db";
 /// Where needrestart reads extra settings, and Armada's file there.
@@ -245,7 +243,7 @@ async fn run_doctor(env: &Env) -> Vec<Check> {
     out.push(check_listeners(env));
     out.push(check_data_dir(env));
     out.extend(check_certificates(env));
-    if let Some(c) = check_etcd(env).await {
+    if let Some(c) = check_etcd(env) {
         out.push(c);
     }
     if let Some(c) = check_kv(env).await {
@@ -743,7 +741,6 @@ fn check_data_dir(env: &Env) -> Check {
         FILE_SERVER_KEY,
         FILE_NODE_KEY,
         FILE_MASTER_KEY,
-        FILE_ETCD_KEY,
         FILE_KV_KEY,
         FILE_KV_DB,
         FILE_AGENT,
@@ -799,11 +796,9 @@ fn check_certificates(env: &Env) -> Vec<Check> {
     } else {
         "remove the node with `armada node delete` and join it again"
     };
-    let member = format!("{DIR_ETCD}/member.crt");
     let kv_member = format!("{DIR_KV}/member.crt");
     let auto = [
         (FILE_SERVER_CERT, "server", restart),
-        (member.as_str(), "etcd member", restart),
         (kv_member.as_str(), "armada-kv member", restart),
         (FILE_NODE_CERT, "node", node_fix),
     ];
@@ -883,7 +878,7 @@ fn check_certificates(env: &Env) -> Vec<Check> {
     problems
 }
 
-/// What the etcd check learned of the member.
+/// What the armada-kv check learned of the member.
 pub struct MemberStatus {
     pub host: String,
     pub version: String,
@@ -891,108 +886,20 @@ pub struct MemberStatus {
     pub errors: Vec<String>,
 }
 
-/// The etcd check (ADR 0055): on a server whose
-/// member armada-etcd.service runs (etcd/etcd.yaml, which `armadad etcd`
-/// writes), the unit, the member's health, and its version against the
-/// pack's. The member's certificate is the certificates check's.
-async fn check_etcd(env: &Env) -> Option<Check> {
-    let file = Path::new(&env.data_dir)
-        .join(DIR_ETCD)
-        .join(crate::etcdmember::FILE_CONFIG);
-    std::fs::metadata(&file).ok()?;
-    let active = systemd::unit_active("armada-etcd");
-    let status = if active && env.euid == 0 {
-        Some(
-            crate::state::member_health(&env.data_dir)
-                .await
-                .map(|(host, st)| MemberStatus {
-                    host,
-                    version: st.version,
-                    learner: st.is_learner,
-                    errors: st.errors,
-                }),
-        )
-    } else {
-        None
-    };
-    Some(etcd_check(active, status, &pack_etcd_version()))
+/// The etcd check (ADR 0057): a server still on etcd (etcd/ and no kv/)
+/// fails, since this release runs no etcd; any other machine has nothing
+/// to check.
+fn check_etcd(env: &Env) -> Option<Check> {
+    crate::state::on_etcd(&env.data_dir).then(etcd_check)
 }
 
-/// The etcd version the runtime pack this armadad carries pins; "" for a
-/// build without one.
-fn pack_etcd_version() -> String {
-    let b = crate::pack::bundled();
-    if b.is_empty() {
-        return String::new();
-    }
-    crate::pack::read_manifest(b)
-        .ok()
-        .and_then(|m| m.versions.get("etcd").cloned())
-        .unwrap_or_default()
+/// What the etcd check says of a server still on etcd.
+pub fn etcd_check() -> Check {
+    check("etcd", FAIL, crate::state::ETCD_SERVER)
 }
 
-/// What the etcd check says: the unit's state, then (as root) what the
-/// member answered.
-pub fn etcd_check(
-    active: bool,
-    status: Option<std::result::Result<MemberStatus, String>>,
-    pack: &str,
-) -> Check {
-    const NAME: &str = "etcd";
-    if !active {
-        return check(
-            NAME,
-            FAIL,
-            "armada-etcd is not active, so this server's control plane has no state: sudo systemctl start armada-etcd (journalctl -u armada-etcd says why it stopped)",
-        );
-    }
-    match status {
-        None => check(
-            NAME,
-            WARN,
-            "armada-etcd is active; asking its member needs root (its certificate is root's only): run sudo armadad doctor",
-        ),
-        Some(Err(e)) => check(
-            NAME,
-            FAIL,
-            format!(
-                "armada-etcd is active, but its member does not answer: {e} (journalctl -u armada-etcd)"
-            ),
-        ),
-        Some(Ok(m)) if !m.errors.is_empty() => check(
-            NAME,
-            WARN,
-            format!("the member at {} reports: {}", m.host, m.errors.join("; ")),
-        ),
-        Some(Ok(m)) if m.learner => check(
-            NAME,
-            WARN,
-            format!(
-                "the member at {} is a learner: the leader promotes it once it has caught up (armada server list)",
-                m.host
-            ),
-        ),
-        Some(Ok(m)) if !pack.is_empty() && m.version != pack => check(
-            NAME,
-            WARN,
-            format!(
-                "the member at {} runs etcd {}, but this armadad carries {pack}: sudo systemctl restart armada-etcd",
-                m.host, m.version
-            ),
-        ),
-        Some(Ok(m)) => check(
-            NAME,
-            OK,
-            format!(
-                "armada-etcd is active; the member at {} answers (etcd {})",
-                m.host, m.version
-            ),
-        ),
-    }
-}
-
-/// The armada-kv check (ADR 0057), etcd's for a server whose state is in
-/// armada-kv (its member's database, kv/kv.db): the unit, and (as root)
+/// The armada-kv check (ADR 0057), on a server (its member's database,
+/// kv/kv.db): the unit, and (as root)
 /// the member's health. Its certificate is the certificates check's.
 async fn check_kv(env: &Env) -> Option<Check> {
     std::fs::metadata(Path::new(&env.data_dir).join(FILE_KV_DB)).ok()?;
@@ -1433,45 +1340,16 @@ mod tests {
     }
 
     #[test]
-    fn etcd_says_how_the_member_is() {
-        let m = |version: &str, learner: bool, errors: &[&str]| {
-            Some(Ok(MemberStatus {
-                host: "10.0.0.5:2379".into(),
-                version: version.into(),
-                learner,
-                errors: errors.iter().map(ToString::to_string).collect(),
-            }))
-        };
-        let one = |c: Check| format!("{} {}", c.status, c.detail);
-        assert!(one(etcd_check(false, None, "")).starts_with("FAIL armada-etcd is not active"));
+    fn etcd_fails_on_a_server_still_on_it() {
+        let c = etcd_check();
+        assert_eq!(c.status, FAIL);
         assert!(
-            one(etcd_check(true, None, ""))
-                .starts_with("warn armada-etcd is active; asking its member needs root")
-        );
-        assert_eq!(
-            one(etcd_check(
-                true,
-                Some(Err(
-                    "etcd at 10.0.0.5:2379: context deadline exceeded".into()
-                )),
-                ""
-            )),
-            "FAIL armada-etcd is active, but its member does not answer: etcd at 10.0.0.5:2379: context deadline exceeded (journalctl -u armada-etcd)"
-        );
-        assert_eq!(
-            one(etcd_check(true, m("3.7.4", false, &["NOSPACE"]), "3.7.4")),
-            "warn the member at 10.0.0.5:2379 reports: NOSPACE"
-        );
-        assert!(one(etcd_check(true, m("3.7.4", true, &[]), "3.7.4")).contains("is a learner"));
-        assert_eq!(
-            one(etcd_check(true, m("3.7.3", false, &[]), "3.7.4")),
-            "warn the member at 10.0.0.5:2379 runs etcd 3.7.3, but this armadad carries 3.7.4: sudo systemctl restart armada-etcd"
-        );
-        assert_eq!(
-            one(etcd_check(true, m("3.7.4", false, &[]), "")),
-            "ok armada-etcd is active; the member at 10.0.0.5:2379 answers (etcd 3.7.4)"
+            c.detail.contains("upgrade it to v0.1.0-beta.4"),
+            "{}",
+            c.detail
         );
     }
+
     #[test]
     fn kv_says_how_the_member_is() {
         let one = |c: Check| format!("{} {}", c.status, c.detail);

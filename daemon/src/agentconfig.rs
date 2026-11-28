@@ -13,10 +13,10 @@ pub const FILE_AGENT: &str = "agent.json";
 pub const FILE_SERVER_CERT: &str = "server.crt";
 pub const FILE_CA_CERT: &str = "ca.crt";
 pub const FILE_CA_KEY: &str = "ca.key";
-pub const FILE_ETCD_INITIAL: &str = "etcd/initial-cluster";
+/// etcd's member directory: a server whose state is still in etcd has it
+/// and no armada-kv member, which this release refuses (ADR 0057).
 pub const DIR_ETCD: &str = "etcd";
-/// The armada-kv member's directory (ADR 0057): a server of a cluster
-/// whose state is in armada-kv has it, and no etcd directory.
+/// The armada-kv member's directory (ADR 0057): every server has it.
 pub const DIR_KV: &str = "kv";
 /// The members a server that joined such a cluster asks for its ID
 /// (removed once it votes).

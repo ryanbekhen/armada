@@ -16,8 +16,8 @@ use armada_proto::armada::v1 as pb;
 use pb::join_service_client::JoinServiceClient;
 
 use crate::agentconfig::{
-    self, AgentConfig, DIR_ETCD, DIR_KV, FILE_AGENT, FILE_CA_CERT, FILE_CA_KEY, FILE_ETCD_INITIAL,
-    FILE_KV_INITIAL, FILE_SERVER_CERT,
+    self, AgentConfig, DIR_ETCD, DIR_KV, FILE_AGENT, FILE_CA_CERT, FILE_CA_KEY, FILE_KV_INITIAL,
+    FILE_SERVER_CERT,
 };
 use crate::joinclient;
 use crate::machine::{
@@ -87,6 +87,10 @@ fn same_ca(pem: &[u8], pinned: &Certificate) -> bool {
 fn version() -> String {
     armada_client::commands::version::get().version.to_string()
 }
+
+/// What a server joining a cluster still on etcd is told: this release
+/// runs no etcd member (ADR 0057).
+const ETCD_CLUSTER: &str = "the cluster keeps its state in etcd, which this release does not run: let its state move to armada-kv on v0.1.0-beta.4 first";
 
 fn rpc(e: tonic::Status) -> Error {
     msg(armada_client::rpc::rpc_error(&e))
@@ -394,7 +398,6 @@ pub fn server(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
     // The user of the client configs written below: the leader records
     // it before this machine signs its certificate.
     let client_user = join_user_name(&ctx.str("user-name")).map_err(msg)?;
-    let peer_port = crate::etcdmember::member_config(&data_dir).peer_port;
     let kv_peer_port = crate::kvmember::member_config(&data_dir).peer_port;
 
     let rtm = crate::commands::server::runtime()?;
@@ -415,14 +418,22 @@ pub fn server(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
                     version: version(),
                     api_port: port as i32,
                     join_port: join_port as i32,
-                    etcd_peer_port: i32::from(peer_port),
+                    // No etcd member: a cluster still on etcd refuses
+                    // the port, before it adds anything (ADR 0057).
+                    etcd_peer_port: 0,
                     kv_peer_port: i32::from(kv_peer_port),
                     user_name: client_user.clone(),
                     network_key: mesh.key.clone(),
                     endpoint: mesh.endpoint_text(),
                 })
                 .await
-                .map_err(rpc)?
+                .map_err(|e| {
+                    if e.code() == tonic::Code::InvalidArgument && e.message() == "invalid port 0" {
+                        msg(ETCD_CLUSTER)
+                    } else {
+                        rpc(e)
+                    }
+                })?
                 .into_inner();
             Ok::<_, Error>((ca, node_key, resp))
         })
@@ -436,17 +447,17 @@ pub fn server(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
         ))
     };
     check_joined_server(&resp, &ca, &name).map_err(again)?;
-    // The member this server runs: the cluster's store (ADR 0057).
-    let store = match resp.state.as_str() {
-        "" => crate::state::Store::Etcd,
-        armada_server::cluster::STATE_KV => crate::state::Store::Kv,
+    // The member this server runs: armada-kv's, the only store (ADR 0057).
+    match resp.state.as_str() {
+        armada_server::cluster::STATE_KV => {}
+        "" => return Err(again(ETCD_CLUSTER.to_string())),
         other => {
             return Err(again(format!(
                 "the cluster keeps its state in {}, which this armadad does not run",
                 armada_spec::go::quote(other)
             )));
         }
-    };
+    }
     if !clientconfig::check_servers(&resp.servers) {
         return Err(msg(servers_error(&resp.servers)));
     }
@@ -474,20 +485,19 @@ pub fn server(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
         &armada_secrets::Value::new(&resp.master_key),
     )
     .map_err(|e| msg(format!("master key: {e}")))?;
-    let (member_dir, initial) = match store {
-        crate::state::Store::Etcd => (DIR_ETCD, FILE_ETCD_INITIAL),
-        crate::state::Store::Kv => (DIR_KV, FILE_KV_INITIAL),
-    };
-    armada_fsutil::mkdir_private(&Path::new(&data_dir).join(member_dir)).map_err(s)?;
+    armada_fsutil::mkdir_private(&Path::new(&data_dir).join(DIR_KV)).map_err(s)?;
     write_files(
         &data_dir,
-        &[(initial, format!("{}\n", resp.initial_cluster).as_bytes())],
+        &[(
+            FILE_KV_INITIAL,
+            format!("{}\n", resp.initial_cluster).as_bytes(),
+        )],
     )?;
     ac.node_id = name.clone();
     ac.private_ip = ip.to_string();
     ac.servers = Some(servers.clone());
     if mesh.on {
-        // etcd and the API listen on the node's address, which the other
+        // armada-kv and the API listen on the node's address, which the other
         // servers reach only through the tunnels in a mesh cluster or from
         // another site (ADR 0050).
         ac.endpoint = mesh.endpoint_text();
@@ -542,7 +552,7 @@ pub fn server(ctx: &mut Ctx<'_>, args: &[String]) -> Result {
         out.push_str(&format!("Container subnet: {}.\n", resp.node_subnet));
     }
     out.push_str(&note);
-    out.push_str(&crate::commands::init::next_step(store, &data_dir));
+    out.push_str(&crate::commands::init::next_step(&data_dir));
     if servers.len() == 2 {
         out.push_str("With two control plane nodes, losing either one stops the control plane; add a third.\n");
     }

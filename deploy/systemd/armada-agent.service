@@ -3,8 +3,8 @@ Description=Armada node agent
 Documentation=https://github.com/ryanbekhen/armada
 # Every machine runs it: a node on its own, a server machine because
 # armada-server.service wants it (ADR 0055). There it starts after this
-# server's etcd member, whose server list it reads.
-After=network-online.target armada-runtime.service armada-etcd.service
+# server's armada-kv member, whose server list it reads.
+After=network-online.target armada-runtime.service armada-kv.service
 Wants=network-online.target armada-runtime.service
 
 [Service]

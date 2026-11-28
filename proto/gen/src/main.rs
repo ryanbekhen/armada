@@ -3,9 +3,10 @@
 //!
 //!   armada-proto-gen ROOT [ETCD_API_DIR]
 //!
-//! ROOT is the repository. With ETCD_API_DIR (go.etcd.io/etcd/api/v3 at the
-//! pinned etcd's version, named `<path>@<version>`, which `armada-pack
-//! etcd-api` writes: `make proto-rust`), the etcd protos under proto/vendor are first
+//! ROOT is the repository. `make proto-rust` generates from the etcd protos
+//! vendored under proto/vendor (etcd v3.7.4's API, the subset armada-kv
+//! serves, ADR 0057). With ETCD_API_DIR (go.etcd.io/etcd/api/v3 extracted
+//! by hand into a directory named `<path>@<version>`), they are first
 //! written again from it (`vendor_etcd`). protoc comes from $PROTOC or the
 //! PATH, as prost-build finds it.
 

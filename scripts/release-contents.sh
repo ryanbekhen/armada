@@ -77,11 +77,12 @@ for arch in amd64 arm64; do
 	# The full archive: both programs, each its own file, and the units.
 	[ -x "$full/armadad" ] || fail "linux_$arch: no armadad program"
 	[ ! -L "$full/armadad" ] || fail "linux_$arch: armadad is a link"
-	for unit in armada-server armada-agent armada-runtime armada-etcd armada-kv; do
+	for unit in armada-server armada-agent armada-runtime armada-kv; do
 		[ -f "$full/deploy/systemd/$unit.service" ] || fail "linux_$arch: no deploy/systemd/$unit.service"
 	done
-	# The license files of the Go modules the pack's etcd programs link.
-	[ -f "$full/licenses/runtime/MODULES.txt" ] || fail "linux_$arch: no licenses/runtime/MODULES.txt"
+	# etcd left the runtime pack and the archives (ADR 0057).
+	[ ! -e "$full/deploy/systemd/armada-etcd.service" ] || fail "linux_$arch: holds armada-etcd.service"
+	[ ! -e "$full/licenses/runtime/MODULES.txt" ] || fail "linux_$arch: holds licenses/runtime/MODULES.txt of etcd's modules"
 	# No source in the archives: where the asset is, and what it holds.
 	[ ! -e "$full/source" ] || fail "linux_$arch: holds source/; the runtime's sources are $asset"
 	pointer=$full/licenses/runtime/SOURCES.txt
