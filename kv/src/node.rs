@@ -614,14 +614,16 @@ impl Node {
     }
 
     /// A membership change as the leader, tried again while another is in
-    /// progress.
+    /// progress, and while a leader just elected has not committed an entry
+    /// of its own term yet (openraft refuses a change until it has).
     async fn change(&self, c: ChangeMembers<u64, Peer>) -> Result<()> {
         let deadline = Instant::now() + self.0.opts.request_timeout;
         loop {
             match self.0.raft.change_membership(c.clone(), false).await {
                 Ok(_) => return Ok(()),
                 Err(RaftError::APIError(ClientWriteError::ChangeMembershipError(
-                    ChangeMembershipError::InProgress(_),
+                    ChangeMembershipError::InProgress(_)
+                    | ChangeMembershipError::UncommittedLeaderLog(_),
                 ))) if Instant::now() < deadline => tokio::time::sleep(SETTLE * 5).await,
                 Err(e) => return Err(write_error(e)),
             }
