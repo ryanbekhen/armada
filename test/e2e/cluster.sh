@@ -58,34 +58,6 @@ E2E_SUDO=${E2E_SUDO:-}                  # "sudo" when SSH-TARGET is not root
 E2E_REBOOT=${E2E_REBOOT:-1}             # 0 skips rebooting every machine at once
 E2E_BRIDGE_GW=${E2E_BRIDGE_GW:-} # armada0 address; read from each node if empty
 E2E_SERVER_FLAGS=${E2E_SERVER_FLAGS:-}
-# Where the cluster keeps its state (ADR 0057): kv, armada-kv (what
-# `armadad init` makes), or etcd (`armadad init --state etcd`, the store
-# of clusters not moved yet).
-E2E_STATE=${E2E_STATE:-kv}
-case "$E2E_STATE" in
-kv | etcd) ;;
-*)
-	echo "e2e: E2E_STATE is kv or etcd" >&2
-	exit 2
-	;;
-esac
-# The state's move from etcd to armada-kv, with E2E_STATE=etcd only: off
-# keeps it in etcd for the run, now moves it right after the cluster forms
-# (every scenario then runs on armada-kv), auto leaves it to the leader (it
-# moves ten minutes in).
-E2E_STATE_MOVE=${E2E_STATE_MOVE:-off}
-case "$E2E_STATE_MOVE" in
-off | now | auto) ;;
-*)
-	echo "e2e: E2E_STATE_MOVE is off, now, or auto" >&2
-	exit 2
-	;;
-esac
-if [ "$E2E_STATE" = kv ] && [ "$E2E_STATE_MOVE" != off ]; then
-	echo "e2e: E2E_STATE_MOVE moves a cluster on etcd: set E2E_STATE=etcd with it" >&2
-	exit 2
-fi
-
 case $E2E_ACME_CA in
 letsencrypt | *acme-v02.api.letsencrypt.org*)
 	echo "e2e: never test against the Let's Encrypt production endpoint" >&2
@@ -349,10 +321,10 @@ while [ "$i" -le "$N" ]; do
 			sleep 5
 		done
 	done
-	# A server machine runs armada-etcd (or armada-kv, ADR 0057) and
-	# armada-agent beside armada-server, which wants them (ADR 0055): every
-	# machine's agent is armada-agent.
-	for unit in armada-etcd armada-kv armada-server armada-agent armada-runtime; do
+	# A server machine runs armada-kv (ADR 0057) and armada-agent beside
+	# armada-server, which wants them (ADR 0055): every machine's agent is
+	# armada-agent.
+	for unit in armada-kv armada-server armada-agent armada-runtime; do
 		on "$i" "cat > /etc/systemd/system/$unit.service" <"$UNITS/$unit.service"
 	done
 	on "$i" 'install -m 0755 /tmp/armadad.e2e /usr/local/bin/armadad && install -m 0755 /tmp/armada.e2e /usr/local/bin/armada &&
@@ -374,10 +346,9 @@ while [ "$i" -le "$SERVERS" ]; do
 	on "$i" "umask 077; echo $(q "ARMADA_SERVER_FLAGS=\"$FLAGS\"") > /etc/armada/server.env"
 	i=$((i + 1))
 done
-# A cluster on armada-kv enables its member's unit beside the server, as
-# init and server join say; on etcd armada-server.service starts etcd's.
-if [ "$E2E_STATE" = kv ]; then SERVER_UNITS="armada-kv armada-server"; else SERVER_UNITS=armada-server; fi
-on 1 "armadad init --state $E2E_STATE --node-name $(host 1 1) --private-ip $(host 1 3) >/dev/null && systemctl enable --now -q $SERVER_UNITS"
+# The member's unit is enabled beside the server, as init and server join
+# say.
+on 1 "armadad init --node-name $(host 1 1) --private-ip $(host 1 3) >/dev/null && systemctl enable --now -q armada-kv armada-server"
 wait_for 120 "control plane answers" voting 1
 
 i=2
@@ -393,36 +364,19 @@ while [ "$i" -le "$N" ]; do
 done
 wait_for 180 "all $N nodes ready" nodes_ready
 
-if [ "$E2E_STATE" = etcd ]; then
-	cli cluster update --state-move "$E2E_STATE_MOVE" >/dev/null || fail "armada cluster update --state-move $E2E_STATE_MOVE"
-	if [ "$E2E_STATE_MOVE" = now ]; then
-		log "move the control plane's state to armada-kv"
-		state_moved() { cli cluster status -o json | jq -e '.stateMove.store == "kv" and .stateMove.step == "moved"'; }
-		wait_for 600 "the state moved to armada-kv" state_moved
-		wait_for 180 "control plane has $SERVERS voting members" voting "$SERVERS"
-		wait_for 180 "all $N nodes ready" nodes_ready
-	fi
-fi
-
-# state_units N: server N runs the member of the store its cluster keeps
-# the state in, and not the other one's; its data directory holds only that
-# store's member (kv/, or etcd/; a moved server keeps etcd.moved/).
+# state_units N: server N runs its armada-kv member, and its data
+# directory holds that member and nothing of etcd's (ADR 0057).
 state_units() {
-	_store=$(cli cluster status -o json | jq -r '.stateMove.store // "etcd"')
-	if [ "$_store" = kv ]; then
-		on "$1" 'systemctl is-active -q armada-kv && ! systemctl is-active -q armada-etcd &&
-			test -f /var/lib/armada/kv/kv.db && ! test -e /var/lib/armada/etcd'
-	else
-		on "$1" 'systemctl is-active -q armada-etcd && ! systemctl is-active -q armada-kv &&
-			test -d /var/lib/armada/etcd && ! test -e /var/lib/armada/kv'
-	fi
+	on "$1" 'systemctl is-active -q armada-kv && ! systemctl is-active -q armada-etcd &&
+		test -f /var/lib/armada/kv/kv.db && ! test -e /var/lib/armada/etcd &&
+		! test -e /var/lib/armada/etcd.moved'
 }
 i=1
 while [ "$i" -le "$SERVERS" ]; do
 	state_units "$i" || fail "$(host "$i" 1) does not run its state's member alone"
 	i=$((i + 1))
 done
-ok "every server runs the member of the cluster's store ($(cli cluster status -o json | jq -r '.stateMove.store // "etcd"'))"
+ok "every server runs its armada-kv member"
 
 # Each machine's agent applies the cluster network through the runtime
 # pack's armada-node, and doctor checks it through it. A pass armada-node

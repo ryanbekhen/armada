@@ -22,11 +22,9 @@ you there). Each section stands on its own:
 ## The control plane in short
 
 Armada's control plane keeps the cluster's state in armada-kv, Armada's
-own replicated store ([ADR 0057](adr/0057-state-store-in-rust.md)), on a
-cluster `armadad init` made, and in etcd on a cluster not moved yet. A
+own replicated store ([ADR 0057](adr/0057-state-store-in-rust.md)). A
 server machine runs three systemd units: `armada-kv` (this server's
-member of the state; `armada-etcd`, the pinned etcd of the runtime pack, on
-a cluster on etcd), `armada-server` (the control plane), and
+member of the state), `armada-server` (the control plane), and
 `armada-agent` (the node's agent, as on every other node).
 `armada-server.service` wants the others, so `systemctl enable --now
 armada-kv armada-server` (as `armadad init` and `armadad server join`
@@ -39,66 +37,18 @@ you have to build a new cluster and redeploy everything. With three, any
 one can fail, but a mistake (a deleted app, a bad secret) is replicated to
 all of them. Back up either way.
 
-**armada-kv and etcd.** Each server runs `armada-kv` (`armadad kv`),
-listening on the private IP on 7445 and 7446 with mutual TLS, or, on a
-cluster on etcd, `armada-etcd` on 2379 and 2380. `armada-server.service`
-wants both units; the one whose store the server does not keep exits at
-once with status 78 and stays stopped. `armadad init` makes a new cluster
-on armada-kv, and servers that join a cluster run its store, and say so.
-`armadad init --state etcd` still makes a cluster on etcd during this
-release; etcd leaves in the next one. A cluster on etcd moves to armada-kv
-by itself once every server runs a release with it (see [Moving the state
-to armada-kv](#moving-the-state-to-armada-kv)).
-
-### Moving the state to armada-kv
-
-Once every server of a cluster on etcd runs a release with armada-kv, the
-leader moves the state there, once
-([ADR 0057](adr/0057-state-store-in-rust.md)). It starts by itself when
-every server is a voting etcd member that answers, and has been for ten
-minutes as the leader saw it (a new leader waits ten minutes again).
-`armada cluster status` shows where the state is, and what the move waits
-for:
-
-```bash
-armada cluster status                     # state: etcd, moves to armada-kv by itself
-armada cluster update --state-move off    # hold it (e.g. during an upgrade of the servers)
-armada cluster update --state-move now    # move at the next pass (within 30 s), without the wait
-armada cluster update --state-move auto   # the default
-```
-
-What to expect:
-
-- **Writes wait for the copy.** From the move's first step until the state
-  moved, every write is refused: the API answers `Unavailable: the control
-  plane's state is moving`, the reconcile pass and agents' reports are
-  refused too, and nothing is lost. Reads, agents' sessions, the proxies,
-  and every container keep working. The copy takes seconds for the key
-  spaces Armada runs; `armada` commands that write can be run again after.
-- **Every server takes part.** The leader starts a new armada-kv store of
-  its own member from etcd's key space; every other server's
-  `armadad server` starts its member inside its own process and joins, and
-  the leader promotes each once it caught up. A server that is down, or
-  runs an older release, holds the move until it is back (the status names
-  it).
-- **Then every server switches.** Once the copy matches etcd key for key
-  (with a SHA-256 over both), the move is recorded as done in etcd, and
-  every server ends its term, renames `kv.moving` to `kv` and `etcd` to
-  `etcd.moved` in its data directory, enables and starts `armada-kv`,
-  stops and disables `armada-etcd`, and campaigns again on armada-kv. The
-  new leader records `StateMoved`. Expect a few seconds without a leader.
-- **A failed move changes nothing.** A move that fails before it is done
-  (a member that does not join within five minutes, a copy that differs, a
-  leader that stops) is given up: the new store's data is removed on every
-  server, writes work again on etcd, `StateMoveFailed` is recorded (an
-  alert warning), and the next try comes after 10 minutes, then 20, 40, up
-  to 2 hours. `armada cluster status` shows the failures and the next try;
-  `--state-move now` tries again at once.
-- **etcd's data stays** in `etcd.moved` for a manual return during this
-  release; the release after it removes etcd.
-
-Backups taken before the move restore onto etcd as before; backups taken
-after it are armada-kv's (see [Backup](#backup)).
+**armada-kv.** Each server runs `armada-kv` (`armadad kv`), listening on
+the private IP on 7445 and 7446 with mutual TLS. Clusters made before
+v0.1.0-beta.3 kept their state in etcd; v0.1.0-beta.3 and beta.4 moved it
+to armada-kv by themselves, and the releases after v0.1.0-beta.4 run no
+etcd (see [Where an upgrade starts](#where-an-upgrade-starts)). A server
+whose state is still in etcd (`etcd/` and no `kv/` in its data directory)
+is refused by `armadad server`, `armadad kv`, `armadad backup`,
+`armadad upgrade`, and the installer, and `armadad doctor` fails its
+`etcd` check, all saying to upgrade it to v0.1.0-beta.4 and let the state
+move to armada-kv first. On a server whose state moved, `armadad kv`
+removes `etcd.moved/` (etcd's copy from before the move) and
+`armada-etcd.service` when it starts, and says so in its log.
 
 ## Cluster settings
 
@@ -180,8 +130,7 @@ config that has not been used since servers were added still finds the
 leader.
 
 **Network:** control plane nodes must reach each other on the private
-network on ports 7445 and 7446 (armada-kv, mutual TLS; 2379 and 2380 for
-etcd on a cluster not moved yet, and both pairs until the move is done)
+network on ports 7445 and 7446 (armada-kv, mutual TLS)
 and 7443/7444 (API and join listener). Allow these between servers only; nothing on the public
 interface. Each node's HAProxy serves its own statistics in Prometheus
 format at `http://127.0.0.1:8404/metrics`, on the node's loopback address
@@ -248,7 +197,7 @@ Before a removed server or node joins again, or leaves for good, wipe what
 Armada left on it:
 
 ```bash
-sudo systemctl disable --now armada-server armada-agent armada-kv armada-etcd
+sudo systemctl disable --now armada-server armada-agent armada-kv
 sudo armadad runtime reset                       # removes Armada's containers and stops armada-dns
 sudo umount -R /var/lib/armada/volumes           # the agent mounts it onto itself
 sudo rm -rf /var/lib/armada
@@ -262,9 +211,8 @@ that step.
 | File | What it is | Without it |
 | --- | --- | --- |
 | `kv/` | This server's armada-kv member, run by `armada-kv` (`kv.db`, its member certificate): apps, revisions, replicas, nodes, domains, encrypted secrets, the ACME account and certificates. | No cluster (unless other servers have it) |
-| `etcd/` | In place of `kv/` on a cluster on etcd (made with `armadad init --state etcd`, or not moved yet): this server's etcd member, run by `armada-etcd` (its data, member certificate, and `etcd.yaml`). | No cluster (unless other servers have it) |
-| `kv.moving/` | During a move of the state to armada-kv: this server's new member, run inside `armadad server` until it becomes `kv/`; removed when a move is given up. | The move is given up and tried again |
-| `etcd.moved/` | After the move: the etcd member's data as it was, for a manual return during this release. | Nothing (it is not used) |
+| `etcd/` | Only on a server whose state is still in etcd, which this release refuses: upgrade it to v0.1.0-beta.4 and let the state move first. | |
+| `etcd.moved/` | Left by the move to armada-kv in v0.1.0-beta.3 or beta.4: `armadad kv` removes it when it starts. | Nothing (it is not used) |
 | `master.key` | Encrypts every secret in the state | Secrets are unrecoverable |
 | `ca.crt`, `ca.key` | Cluster CA: signs node, admin, and server certificates, and lets each server renew its own | Every node must join again; every admin config is invalid |
 | `server.crt`, `server.key` | Control plane TLS identity | Re-issuable from the CA |
@@ -272,7 +220,7 @@ that step.
 | `runtime/`, `node/`, `supervisor/`, `containers/`, `logs/` | The container runtime: the extracted runtime pack, images (`node/`), the containers' bundles (`supervisor/`), per-container files, container output | Recreated: the binaries are extracted again, images pulled again, and the agent recreates its containers |
 | `volumes/` | App volumes held by this node (on every node, not only servers) | The apps' data, unless backed up with `armada volume backup` |
 
-`armadad backup` includes all of these except the runtime directories and volumes (the state as armada-kv's snapshot, or etcd's on a cluster on etcd; the
+`armadad backup` includes all of these except the runtime directories and volumes (the state as armada-kv's snapshot; the
 member's own certificate is issued again from the CA). With several
 servers, back up on any one of them: they hold the same state. It does not include
 the admin config (`/etc/armada/admin.config` or `~/.armada/config`): keep a copy of that file
@@ -287,10 +235,12 @@ sudo armadad backup -o /root/armada-$(date +%F).tar.gz
 
 - Safe while the server is running: the state is copied as a consistent
   snapshot through the running server's member (if the server is stopped,
-  `backup` starts the member itself): etcd's snapshot (`etcd.snapshot`),
-  or on a cluster on armada-kv its own (`kv.snapshot`, with its format,
-  revision, and SHA-256; such archives are format 4, and releases before
-  armada-kv refuse them). Before the archive is written, the snapshot is
+  `backup` starts the member itself): armada-kv's snapshot
+  (`kv.snapshot`, with its format, revision, and SHA-256; the archives are
+  format 4, and releases before armada-kv refuse them). Backups of a
+  server on etcd (format 3, `etcd.snapshot`) do not restore here, from a
+  file or a bucket: restore one with v0.1.0-beta.4, let the state move to
+  armada-kv there, and back it up again. Before the archive is written, the snapshot is
   restored into a scratch member and checked, so a backup that could not
   be restored fails now and not when you need it.
 - The archive is created with mode `0600` and never overwrites an existing
@@ -431,12 +381,10 @@ is not supported in v0.1.
    fails, nothing is changed. `restore` never writes into a data directory
    that is not empty.
 
-   The state goes back into the store it was taken from: an etcd backup
-   into an etcd member, an armada-kv backup into a new armada-kv store of
-   this server alone (`kv/`, started by `armada-kv`, which
-   `armada-server` wants). A cluster restored onto etcd moves to armada-kv
-   by itself once it runs (see [Moving the state to
-   armada-kv](#moving-the-state-to-armada-kv)).
+   The state goes into a new armada-kv store of this server alone (`kv/`,
+   started by `armada-kv`, which `armada-server` wants). A backup of a
+   server on etcd (format 3) is refused: restore it with v0.1.0-beta.4,
+   where the state moves to armada-kv, and back it up again.
 
 4. Start the server: `sudo systemctl enable --now armada-server`.
 5. Check: `armada node list` and `armada cluster status`. Agents reconnect on their
@@ -488,12 +436,6 @@ the last release it found, and `sudo armadad upgrade --version vX.Y.Z`
 upgrades without asking.
 
 1. **Back up** (see above) and read the release notes.
-   Upgrading into the release with armada-kv moves the state from etcd
-   ten minutes after every server runs it. To choose the moment, run
-   `armada cluster update --state-move off` with that release's client once
-   an upgraded server leads (`armada cluster show` then says `state move:
-   off`; a leader of an older release ignores it), and `--state-move now`
-   when ready ([Moving the state to armada-kv](#moving-the-state-to-armada-kv)).
 2. **Control plane servers**, one at a time (wait for `armada server list`
    to show the upgraded one as `voting` before the next):
 
@@ -507,8 +449,8 @@ upgrades without asking.
    is installed; `--require-signature` insists), replaces `armadad`,
    `armada`, and the systemd units, and restarts `armada-runtime` where it
    runs (it installs the runtime pack and exits, so usually it does not),
-   then `armada-etcd`, `armada-server`, and `armada-agent`, each where it
-   runs; `armada-agent` (and `armada-etcd` on a server) installs the new
+   then `armada-kv`, `armada-server`, and `armada-agent`, each where it
+   runs; `armada-agent` installs the new
    runtime pack (crun, `armada-shim`, `armada-log`, ...) at its start, and
    containers keep running.
    It prints each step as it happens (each download with its size and
@@ -562,50 +504,48 @@ upgrades without asking.
 
 ### Where an upgrade starts
 
-This release accepts upgrades only from v0.1.0-alpha.44, the last alpha.
-A machine on an older release upgrades to v0.1.0-alpha.44 first, with the
-steps above (`sudo armadad upgrade --version v0.1.0-alpha.44`), and the
-whole cluster runs v0.1.0-alpha.44 before any machine takes this release.
-Commands, flags, specs, configuration files, the data directory, ports,
-and the units' names stay as they were, and running apps see nothing.
+This release accepts upgrades only from v0.1.0-beta.3 or v0.1.0-beta.4,
+on a cluster whose state has moved from etcd to armada-kv there. Commands,
+flags, specs, configuration files, the data directory, ports, and the
+units' names stay as they were, and running apps see nothing.
 
-Before upgrading from v0.1.0-alpha.44:
+Before upgrading from v0.1.0-beta.3 or beta.4:
 
-- **runc's containers.** This release's runtime pack has no runc
-  ([crun](#crun)). v0.1.0-alpha.44 moves every container runc created to
-  crun by itself, one replica at a time, HAProxy last; wait until
-  `sudo armadad doctor` on the node shows no `runc` warning (and
-  `armada node show NODE` no runc containers on its Runtime line) before
-  upgrading it. A node upgraded earlier ends what is left on runc and
-  creates it again on crun, one replica of each app at a time: its apps
-  with one replica there are down for about their start time.
-- **Containerd nodes.** This release runs containers on the supervisor
-  runtime only. Every node still on containerd moves to the supervisor
-  runtime on v0.1.0-alpha.44 first (its documentation says how). On a
-  containerd node this release's agent starts and removes nothing,
-  `armada-runtime` fails, and `armadad doctor` fails its runtime check,
-  each saying to upgrade through v0.1.0-alpha.44 first.
-- **Flags in `server.env`.** `armadad server` no longer takes `--agent`,
-  `--proxy`, `--secrets-dir`, `--internal-dns`, or `--etcd-member`, and
-  refuses to start with an unknown flag. Remove them from
-  `ARMADA_SERVER_FLAGS` in `/etc/armada/server.env` on every server
-  machine before upgrading it. The agent's flags belong in
-  `ARMADA_AGENT_FLAGS` in `/etc/armada/agent.env`, which `armada-agent`
-  reads on every machine, servers included; etcd always runs as
-  `armada-etcd.service`. To keep a server machine without an agent,
-  `sudo systemctl mask armada-agent`.
-- **`agent.json`.** The `runtimeAgent`, `netAgent`, and `volumeAgent`
-  settings are ignored: armada-node does that work on every node. They
-  may stay in the file.
+- **The state must have moved.** This release runs no etcd
+  ([ADR 0057](adr/0057-state-store-in-rust.md)). A cluster made on
+  v0.1.0-beta.3 or beta.4 with `armadad init` is on armada-kv already; a
+  cluster made earlier, or with `--state etcd`, moves by itself on
+  v0.1.0-beta.4. Check with beta.4's tools before upgrading any server:
+  `armada cluster status` says the state is in armada-kv (not moving,
+  with no failures), every server's data directory has `kv/`, and
+  `sudo armadad doctor` checks `kv` (not `etcd`). The upgrade into this
+  release is run by beta.4's own `armadad upgrade`, which cannot check
+  for you: on a server still on etcd, this release's `armada-kv` stays
+  stopped and `armada-server` refuses to start, both saying to upgrade it
+  to v0.1.0-beta.4 and let the state move first. `armadad upgrade`
+  refuses to go back, so reinstall v0.1.0-beta.4 with the installer
+  (`sudo ARMADA_VERSION=v0.1.0-beta.4 sh install.sh`) and restart
+  `armada-etcd armada-server`. The installer of this release refuses such
+  a server up front.
+- **A machine on an older release** (before v0.1.0-beta.3) upgrades to
+  v0.1.0-beta.4 first (`sudo armadad upgrade --version v0.1.0-beta.4`),
+  the whole cluster runs it, and its state moves, before any machine
+  takes this release. A node-only machine (no server) needs no move, but
+  upgrades the same way.
+- **Backups.** Take a new backup after the move: this release restores
+  armada-kv's backups (format 4) only.
+- **Joining servers.** A server of this release cannot join a cluster
+  still on etcd: it is refused before the cluster adds a member.
 
-After the upgrade, `systemctl status armada-kv armada-server
-armada-agent` (`armada-etcd` on a cluster on etcd) shows all three running
-on a server, and `armadad doctor` checks the member (`kv`, or `etcd`).
+After the upgrade, `systemctl status armada-kv armada-server armada-agent`
+shows all three running on a server, and `armadad doctor` checks the
+member (`kv`). `armadad kv` removed `etcd.moved/` and
+`armada-etcd.service`, and logged each (`journalctl -u armada-kv`).
 
 Releases before `armadad upgrade` existed reach v0.1.0-alpha.44 with the
-installer instead: `sudo ARMADA_VERSION=v0.1.0-alpha.44 sh install.sh`,
-then `sudo systemctl restart armada-runtime armada-server` (or
-`armada-agent`).
+installer (`sudo ARMADA_VERSION=v0.1.0-alpha.44 sh install.sh`, then
+`sudo systemctl restart armada-runtime armada-server`, or
+`armada-agent`), and go on from there to v0.1.0-beta.4.
 
 ### Rolling back an upgrade
 
@@ -624,7 +564,7 @@ newer layout, instead of misreading it. To go back:
 | Certificate | Lifetime | Renewal |
 | --- | --- | --- |
 | Node (`node.crt`) | 30 days | The agent renews it in the last third of its lifetime. A node off for more than 30 days must be removed and joined again; on a server, `armada-server` renews it at start if the node is still registered |
-| Server (`server.crt`) and the state's member (armada-kv's, or etcd's) | 1 year | Each server renews its own at start and every 12 hours once a third of the lifetime is left, with no restart; a server that was off past expiry renews them before it starts serving |
+| Server (`server.crt`) and the state's member (armada-kv's) | 1 year | Each server renews its own at start and every 12 hours once a third of the lifetime is left, with no restart; a server that was off past expiry renews them before it starts serving |
 | App certificates (Let's Encrypt) | 90 days | The leader renews them about 30 days before they expire |
 | User in `/etc/armada/admin.config` | 1 year | Each server renews the one in its own file at start and every 12 hours once a third of the lifetime is left, while the cluster still accepts that user |
 | User in `~/.armada/config` and other copies | 1 year | By hand: `armada user renew` before it expires |
@@ -1149,7 +1089,7 @@ unexpired, and closes once the last one is used. Mesh tokens last 10
 minutes by default and at most an hour, and `join-token --from IP`
 makes the listener close connections from any other address. Each node
 keeps the last peer list in `mesh.json` in the data directory and brings
-the tunnel up from it before etcd or the agent start, so a cluster comes
+the tunnel up from it before armada-kv or the agent start, so a cluster comes
 back when every machine restarts at once; a node with no list (restored
 from a backup) comes up alone and gets its peers from the control plane.
 The mode needs the kernel's WireGuard (no userspace fallback), and is
@@ -1885,8 +1825,6 @@ scrape interval under 10 seconds costs nothing more, but shows nothing new.
 | `armada_volume_backup_failing` | `app`, `volume` | 1 while the last backup failed |
 | `armada_control_plane_backup_last_success_timestamp_seconds`, `armada_control_plane_backup_last_size_bytes` | | when the control plane's last backup to its bucket worked, and the bytes of its files ([ADR 0051](adr/0051-control-plane-backups.md)) |
 | `armada_control_plane_backup_failures_total` | | backups of the control plane that failed since the leader's term began |
-| `armada_state_store` | `store` | 1 for the store the state is in: `etcd` or `kv` ([ADR 0057](adr/0057-state-store-in-rust.md)) |
-| `armada_state_move_failures` | | moves of the state to armada-kv that failed in a row (0 once one works) |
 
 Example alerts: `armada_app_replicas_ready < armada_app_replicas_desired`
 for 10 minutes, `armada_app_rollout{state="failed"} == 1`,

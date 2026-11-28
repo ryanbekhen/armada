@@ -1,6 +1,6 @@
 # 0057. The control plane's state in Armada's own store
 
-- Status: Accepted; new clusters start on armada-kv; etcd leaves in the next release. Steps 1-4 built (a single-member `armada-kv`, Raft, then the TLS listeners, `armadad kv`, `armada-kv.service`, and `armadad init --state kv`, then the backups of armada-kv and the move from etcd), and step 5: `armadad init` defaults to `--state kv` (`--state etcd` deprecated)
+- Status: Accepted; etcd left in the release after v0.1.0-beta.4. Steps 1-4 built (a single-member `armada-kv`, Raft, then the TLS listeners, `armadad kv`, `armada-kv.service`, and `armadad init --state kv`, then the backups of armada-kv and the move from etcd), step 5: `armadad init` defaults to `--state kv` (v0.1.0-beta.3, release N; beta.4 the same), and step 6: etcd leaves (release N+1, below)
 - Date: 2026-11-27
 
 ## Context
@@ -225,14 +225,47 @@ on it, both saying to let the move finish on N first. N+1 removes
 `THIRD_PARTY_NOTICES.md`, `pack/lock.json`, and the release archives'
 licenses.
 
+As built: N was v0.1.0-beta.3, with v0.1.0-beta.4 a fix release of it, so
+upgrades into N+1 come only from v0.1.0-beta.3 or beta.4 on a cluster
+whose state moved, as the release after v0.1.0-alpha.44 accepted upgrades
+from alpha.44 alone (ADR 0056). A server still on etcd is one whose data
+directory has `etcd/` and no `kv/`; N+1 refuses it everywhere it can:
+`armadad server` and the state commands (`backup`,
+`user renew`) refuse to run, `armadad kv` exits 78 so `armada-kv.service`
+stays stopped, doctor fails its `etcd` check, and the installer refuses
+to install N+1 there (it still installs v0.1.0-beta.4 and older), all
+saying "this server keeps its state in etcd, which this release does not
+run: upgrade it to v0.1.0-beta.4 and let the state move to armada-kv
+first". `armadad upgrade` of N+1 refuses such a server before it
+downloads anything; the upgrade into N+1 itself is run by N's own
+`armadad upgrade`, which cannot know, so the notes ask to check the move
+on N first (`armada cluster status`, doctor's `kv` check). A node-only
+machine has neither directory and upgrades as before. A server of N+1
+cannot join a cluster still on etcd: it sends no etcd peer port, which
+an etcd leader refuses before it adds a member. On a moved server
+`armadad kv` (and N+1's `armadad upgrade`, after installing) removes
+`etcd.moved` and, as root, disables and removes `armada-etcd.service`,
+logging each. The move itself leaves with etcd: its records, the moving
+key's compare on every write, `armada cluster update --state-move`, the
+`StateMove*` events and alert reason, and the `armada_state_store` and
+`armada_state_move_failures` metrics; their API fields are reserved.
+Backups of format 3 (`etcd.snapshot`) are refused, from an archive or a
+bucket, with a message to restore them on v0.1.0-beta.4. `armadad init
+--state` stays, hidden, accepting `kv` only, so scripts that pass it keep
+working. The vendored etcd protos stay as they are (`make proto` no
+longer fetches etcd's API module), and ports 2379 and 2380 stay reserved
+through N+1.
+
 ### Testing
 
 - `store/tests/replay.rs` replays the store's recorded behaviour against
   `armada-kv` as well as etcd during N, and against `armada-kv` alone
-  after: the recordings are etcd's behaviour, so any difference is a bug
-  in `armada-kv`.
+  after (one member, and three): the recordings are etcd's behaviour, so
+  any difference is a bug in `armada-kv`.
 - The server's scenarios run on `armada-kv`, and during N on etcd too
-  (`ARMADA_SCENARIO_STORE=etcd`), the store of clusters not moved yet.
+  (`ARMADA_SCENARIO_STORE=etcd`), the store of clusters not moved yet;
+  N+1 runs them on `armada-kv` alone, and the daemon's recorded cases on
+  armada-kv members in the test's process.
 - Fault tests of the store on its own, in process: a member killed at
   every step of a write, a partitioned leader, a member restarted from
   every point of its log, clock jumps against lease expiry; each checks

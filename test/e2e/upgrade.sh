@@ -11,22 +11,23 @@
 #   NAME  SSH-TARGET  PRIVATE-IP  PUBLIC-IP
 #
 # The first three become control plane servers, the other two nodes. Every
-# machine gets the release E2E_FROM (default v0.1.0-alpha.44, the release
+# machine gets the release E2E_FROM (default v0.1.0-beta.4, the release
 # upgrades come from) with install.sh, and the cluster is built on it: the
 # wireguard network mode, an app with a volume, a job on a schedule,
-# internal HTTP and TCP apps, and a public app with a certificate. Under
-# continuous load through the public and the internal addresses, every
-# machine is upgraded to E2E_TO with `armadad upgrade`: the standby servers,
-# the leader, then the nodes, once no machine has a container runc created
-# left (E2E_FROM moves them to crun; E2E_TO carries no runc, ADR 0056).
-# The run passes only with every request answered, no container or state
-# of runc's on any machine afterwards, no image pulled again, every etcd
-# member ID unchanged, and the keyspace unchanged but for what the release
-# writes (servers/ records, events, what replica reports change). A release
-# that moves the state to armada-kv (ADR 0057) is held from moving it during
-# the upgrade (--state-move off); the move scenario then moves it under the
-# same load: the state in armada-kv on every server, the keyspace the same,
-# etcd's data kept as etcd.moved, and a backup of armada-kv's state.
+# internal HTTP and TCP apps, and a public app with a certificate. Its state
+# is in armada-kv (ADR 0057): E2E_FROM's `armadad init` puts it there, or,
+# with E2E_FROM_STATE=etcd, the cluster is built on etcd (`--state etcd`)
+# and its state moved to armada-kv on E2E_FROM before the upgrade, as a
+# cluster made before v0.1.0-beta.3 comes to it. Under continuous load
+# through the public and the internal addresses, every machine is upgraded
+# to E2E_TO with `armadad upgrade`: the standby servers, the leader, then
+# the nodes. The run passes only with every request answered, no container
+# or state of runc's on any machine afterwards, no image pulled again,
+# every member ID unchanged, the keyspace unchanged but for what the
+# release writes (servers/ records, events, what replica reports change),
+# every server running armada-kv with nothing of etcd's left (no etcd/,
+# etcd.moved/, or armada-etcd.service), a backup of armada-kv's state, and
+# doctor clean.
 #
 # Releases come from GitHub, or from E2E_RELEASES: a local directory laid
 # out as the release downloads (TAG/armada_<version>_linux_<arch>.tar.gz,
@@ -35,9 +36,8 @@
 set -eu
 
 # Scenarios after the cluster is built on E2E_FROM and its workloads run.
-# E2E_ONLY=upgrade runs only that (empty: all; move needs the upgrade, which
-# always runs); E2E_LIST=1 lists them.
-SCENARIOS="upgrade move"
+# E2E_ONLY=upgrade runs only that (empty: all); E2E_LIST=1 lists them.
+SCENARIOS="upgrade"
 E2E_ONLY=${E2E_ONLY:-}
 if [ "${E2E_LIST:-}" = 1 ]; then
 	echo "$SCENARIOS" | tr ' ' '\n'
@@ -61,11 +61,21 @@ want() {
 }
 
 HOSTS=${1:?usage: upgrade.sh HOSTS-FILE}
-E2E_FROM=${E2E_FROM:-v0.1.0-alpha.44}
+E2E_FROM=${E2E_FROM:-v0.1.0-beta.4}
+# Where the cluster built on E2E_FROM starts its state: kv (E2E_FROM's
+# default), or etcd, moved to armada-kv on E2E_FROM before the upgrade.
+E2E_FROM_STATE=${E2E_FROM_STATE:-kv}
+case "$E2E_FROM_STATE" in
+kv | etcd) ;;
+*)
+	echo "e2e: E2E_FROM_STATE is kv or etcd" >&2
+	exit 2
+	;;
+esac
 : "${E2E_TO:?set E2E_TO to the release to upgrade to (a tag on GitHub, or one in E2E_RELEASES)}"
 : "${E2E_DOMAIN:?set E2E_DOMAIN to a root domain whose wildcard record points at every public IP}"
 : "${E2E_ACME_EMAIL:?set E2E_ACME_EMAIL to the ACME account email}"
-: "${E2E_ETCDCTL:?set E2E_ETCDCTL to a Linux etcdctl for the architecture of the first machine (from the etcd release archive the runtime pack pins), which reads the keyspace and the member IDs}"
+: "${E2E_ETCDCTL:?set E2E_ETCDCTL to a Linux etcdctl (v3.5 or later) for the architecture of the first machine, which reads the keyspace and the member IDs over the etcd API armada-kv serves}"
 E2E_ACME_CA=${E2E_ACME_CA:-letsencrypt-staging}
 E2E_SSH_OPTS=${E2E_SSH_OPTS:-}
 E2E_SUDO=${E2E_SUDO:-}
@@ -252,11 +262,10 @@ internal_check() {
 }
 
 # What must not change, written into DIR: armada-node's image records
-# (when each was pulled), the etcd member IDs, and the keyspace.
-# The store the state is in: etcd's member, or armada-kv's once moved
-# (ADR 0057), which serves the same API with the same certificates.
-STATE_DIR=/var/lib/armada/etcd
-STATE_PORT=2379
+# (when each was pulled), the member IDs, and the keyspace, read from
+# armada-kv's member (ADR 0057) through the etcd API it serves.
+STATE_DIR=/var/lib/armada/kv
+STATE_PORT=7445
 etcdctl() {
 	_ip=$(host 1 3)
 	on 1 "/root/e2e-etcdctl --endpoints https://$_ip:$STATE_PORT --cacert $STATE_DIR/ca.crt --cert $STATE_DIR/member.crt --key $STATE_DIR/member.key $*"
@@ -269,7 +278,7 @@ snapshot() { # snapshot DIR
 			fail "reading armada-node's image records on $(host "$_i" 1)"
 		_i=$((_i + 1))
 	done
-	etcdctl 'member list -w json' | jq -S '[.members[] | {name, ID}] | sort_by(.name)' >"$1/members" || fail "etcd member list"
+	etcdctl 'member list -w json' | jq -S '[.members[] | {name, ID}] | sort_by(.name)' >"$1/members" || fail "member list"
 	etcdctl 'get --prefix /armada/ -w json' | jq -S '
 		[.kvs[]? | {key: (.key | @base64d), value: (.value | @base64d)}]
 		| map(.key |= ltrimstr("/armada/"))
@@ -277,7 +286,7 @@ snapshot() { # snapshot DIR
 		# cluster serves: servers/ records (versions), events, the commit
 		# and audit counters, and the job: its record (the fire it last
 		# scheduled), its runs, and their attempts.
-		# And the records of the state move (ADR 0057).
+		# And the records the move of the state left on E2E_FROM (ADR 0057).
 		| map(select((.key | test("^(servers/|events/|audit/|commit$|auditseq$|meta/state-move|apps/e2e-job\\.e2e-up$|runs/e2e-job\\.e2e-up/|replicas/e2e-job\\.e2e-up-j|placements/e2e-job\\.e2e-up-j)")) | not))
 		| map(.value |= (try fromjson catch .))
 		# Fields agents and the leader rewrite on their own: when a node
@@ -300,14 +309,8 @@ unchanged() {
 		_i=$((_i + 1))
 	done
 	ok "$3: no image pulled again"
-	if [ "${4:-}" = new-members ]; then
-		# A new store: its own member IDs, one per server.
-		[ "$(jq length "$2/members")" = "$SERVERS" ] || fail "$3: $(jq -c . "$2/members") are not $SERVERS members"
-		ok "$3: $SERVERS members in the new store"
-	else
-		cmp -s "$1/members" "$2/members" || fail "$3: etcd members changed: $(jq -c . "$1/members") then $(jq -c . "$2/members")"
-		ok "$3: every etcd member ID unchanged"
-	fi
+	cmp -s "$1/members" "$2/members" || fail "$3: members changed: $(jq -c . "$1/members") then $(jq -c . "$2/members")"
+	ok "$3: every member ID unchanged"
 	if ! cmp -s "$1/keyspace" "$2/keyspace"; then
 		jq -r --slurpfile after "$2/keyspace" '
 			. as $before | ($before | keys) + ($after[0] | keys) | unique[] as $k
@@ -379,7 +382,7 @@ while [ "$i" -le "$SERVERS" ]; do
 	on "$i" "umask 077; echo $(q "ARMADA_SERVER_FLAGS=\"$FLAGS\"") > /etc/armada/server.env"
 	i=$((i + 1))
 done
-on 1 "armadad init --node-name $(host 1 1) --private-ip $(host 1 3) --network wireguard >/dev/null && systemctl enable --now -q armada-server"
+on 1 "armadad init --state $E2E_FROM_STATE --node-name $(host 1 1) --private-ip $(host 1 3) --network wireguard >/dev/null && systemctl enable --now -q armada-kv armada-server"
 wait_for 120 "control plane answers" voting 1
 i=2
 while [ "$i" -le "$N" ]; do
@@ -391,7 +394,7 @@ while [ "$i" -le "$N" ]; do
 	printf '%s\n' "$_tok" | on "$i" 'umask 077; cat > /run/armada/e2e.token'
 	_tok=
 	if [ "$i" -le "$SERVERS" ]; then
-		_args="--name $(host "$i" 1)" _unit=armada-server
+		_args="--name $(host "$i" 1)" _unit="armada-kv armada-server"
 	else
 		_args="--node-name $(host "$i" 1)" _unit=armada-agent
 	fi
@@ -533,15 +536,14 @@ no_runc() {
 	done
 }
 
-# check WHEN BEFORE [new-members]: every check, against the snapshot BEFORE,
-# once no machine has a container or state of runc's left, still under
-# load; new-members: the state moved to a new store.
+# check WHEN BEFORE: every check, against the snapshot BEFORE, once no
+# machine has a container or state of runc's left, still under load.
 check() {
 	wait_for 300 "$1: no container or state of runc's on any machine" no_runc state
 	load_stop "$1"
 	internal_check "$1"
 	snapshot "$WORK/after"
-	unchanged "$2" "$WORK/after" "$1" "${3:-}"
+	unchanged "$2" "$WORK/after" "$1"
 	vol_kept || fail "$1: the volume lost its file"
 	job_failed && fail "$1: a run of the job failed"
 	wait_for 120 "$1: the job runs on its schedule" job_ran
@@ -549,8 +551,25 @@ check() {
 	rm -rf "$WORK/after"
 }
 
-# E2E_FROM moves every container runc created to crun (ADR 0056); E2E_TO
-# carries no runc, so the upgrade waits until none is left.
+# A cluster built on etcd moves its state to armada-kv on E2E_FROM first:
+# E2E_TO runs no etcd (ADR 0057).
+moved() { cli cluster status -o json | jq -e '.stateMove.store == "kv" and .stateMove.step == "moved"'; }
+if [ "$E2E_FROM_STATE" = etcd ]; then
+	log "move the control plane's state to armada-kv on $E2E_FROM"
+	cli cluster update --state-move now >/dev/null || fail "starting the state move"
+	wait_for 600 "the state moved to armada-kv" moved
+	wait_for 180 "control plane has $SERVERS voting members" voting "$SERVERS"
+	wait_for 180 "all $N nodes ready" nodes_ready
+	i=1
+	while [ "$i" -le "$SERVERS" ]; do
+		on "$i" 'test -d /var/lib/armada/kv && test -d /var/lib/armada/etcd.moved && test -f /etc/systemd/system/armada-etcd.service' ||
+			fail "$(host "$i" 1) did not move to armada-kv"
+		i=$((i + 1))
+	done
+	ok "every server on armada-kv, etcd's data kept as etcd.moved"
+fi
+# E2E_TO carries no runc (ADR 0056), so the upgrade waits until no
+# container runc created is left.
 wait_for 1800 "every container runs on crun before the upgrade" no_runc
 log "upgrade every machine to $E2E_TO under load"
 snapshot "$WORK/before"
@@ -565,14 +584,6 @@ while [ "$i" -le "$SERVERS" ]; do
 	i=$((i + 1))
 done
 upgrade_machine "$_li" "$E2E_TO"
-# A release with armada-kv moves the state ten minutes after every server
-# runs it (ADR 0057): held until the move scenario.
-MOVES=
-if cli cluster update --help 2>/dev/null | grep -q -- --state-move; then
-	MOVES=1
-	cli cluster update --state-move off >/dev/null || fail "holding the state move"
-	ok "the state move held (--state-move off)"
-fi
 i=$((SERVERS + 1))
 while [ "$i" -le "$N" ]; do
 	upgrade_machine "$i" "$E2E_TO"
@@ -582,71 +593,26 @@ check "the upgrade" "$WORK/before"
 i=1
 while [ "$i" -le "$N" ]; do
 	_want="armada-agent "
-	[ "$i" -gt "$SERVERS" ] || _want="armada-etcd armada-server armada-agent "
+	[ "$i" -gt "$SERVERS" ] || _want="armada-kv armada-server armada-agent "
 	[ "$(units_of "$i")" = "$_want" ] || fail "$(host "$i" 1) runs $(units_of "$i")instead of $_want"
 	i=$((i + 1))
 done
-ok "servers run armada-etcd, armada-server, and armada-agent; nodes armada-agent"
+ok "servers run armada-kv, armada-server, and armada-agent; nodes armada-agent"
+# Nothing of etcd's is left on a server: armadad kv removed etcd.moved and
+# armada-etcd.service where the move left them (ADR 0057).
+i=1
+while [ "$i" -le "$SERVERS" ]; do
+	on "$i" 'test -f /var/lib/armada/kv/kv.db && ! test -e /var/lib/armada/etcd && ! test -e /var/lib/armada/etcd.moved &&
+		! test -e /etc/systemd/system/armada-etcd.service' ||
+		fail "$(host "$i" 1) keeps something of etcd's"
+	i=$((i + 1))
+done
+ok "no server keeps etcd's data or unit"
+on 1 'armadad backup -o /root/e2e-kv-backup.tar.gz >/dev/null 2>&1 && tar -tzf /root/e2e-kv-backup.tar.gz | grep -qx kv.snapshot && rm -f /root/e2e-kv-backup.tar.gz' ||
+	fail "armadad backup of armada-kv's state on $(host 1 1)"
+ok "armadad backup takes armada-kv's snapshot"
 if ! on 1 'armadad doctor' >"$WORK/doctor" 2>&1; then :; fi
 grep -E '^\[FAIL\]' "$WORK/doctor" >&2 && fail "armadad doctor on $(host 1 1) after the upgrade"
 ok "armadad doctor passes on $(host 1 1)"
-
-# moved: the state is in armada-kv, every server switched.
-moved() { cli cluster status -o json | jq -e '.stateMove.store == "kv" and .stateMove.step == "moved"'; }
-if want move && [ -n "$MOVES" ]; then
-	log "move the control plane's state to armada-kv under load"
-	snapshot "$WORK/before"
-	load_start
-	internal_reset
-	cli cluster update --state-move now >/dev/null || fail "starting the state move"
-	wait_for 600 "the state moved to armada-kv" moved
-	wait_for 180 "control plane has $SERVERS voting members" voting "$SERVERS"
-	wait_for 180 "all $N nodes ready" nodes_ready
-	STATE_DIR=/var/lib/armada/kv
-	STATE_PORT=7445
-	check "the move" "$WORK/before" new-members
-	i=1
-	while [ "$i" -le "$SERVERS" ]; do
-		[ "$(units_of "$i")" = "armada-kv armada-server armada-agent " ] ||
-			fail "$(host "$i" 1) runs $(units_of "$i")instead of armada-kv armada-server armada-agent"
-		on "$i" 'test -d /var/lib/armada/kv && test -d /var/lib/armada/etcd.moved && ! test -e /var/lib/armada/etcd && ! test -e /var/lib/armada/kv.moving && ! systemctl is-enabled --quiet armada-etcd && systemctl is-enabled --quiet armada-kv' ||
-			fail "$(host "$i" 1): the data directory or the units did not switch to armada-kv"
-		i=$((i + 1))
-	done
-	ok "every server runs armada-kv, armada-etcd disabled, etcd's data kept as etcd.moved"
-	# Every member holds the same key space: each read on its own
-	# (serializable) at one revision, once it has applied it.
-	_rev=$(etcdctl 'get / -w json' | jq -r '.header.revision') || fail "reading armada-kv's revision"
-	_ref=
-	i=1
-	while [ "$i" -le "$SERVERS" ]; do
-		_ip=$(host "$i" 3)
-		_sum=
-		for _try in 1 2 3 4 5 6 7 8 9 10; do
-			_sum=$(on 1 "/root/e2e-etcdctl --endpoints https://$_ip:7445 --cacert $STATE_DIR/ca.crt --cert $STATE_DIR/member.crt --key $STATE_DIR/member.key get --prefix / --consistency=s --rev=$_rev -w json" |
-				jq -c '[.kvs[] | [.key, .value, .mod_revision, .version]]' | sha256sum | cut -c1-64)
-			# An empty read hashes to the empty string's SHA-256.
-			[ "$_sum" != e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] && break
-			_sum=
-			sleep 3
-		done
-		[ -n "$_sum" ] || fail "reading the key space of $(host "$i" 1)'s armada-kv member at revision $_rev"
-		_n=$(on 1 "/root/e2e-etcdctl --endpoints https://$_ip:7445 --cacert $STATE_DIR/ca.crt --cert $STATE_DIR/member.crt --key $STATE_DIR/member.key get --prefix / --consistency=s --rev=$_rev --count-only -w fields" | awk -F' : ' '/"Count"/ {print $2}')
-		if [ -z "$_ref" ]; then _ref=$_sum; _refn=$_n; fi
-		[ "$_sum" = "$_ref" ] || fail "$(host "$i" 1)'s armada-kv member holds another key space at revision $_rev ($_n keys, $(host 1 1) $_refn)"
-		i=$((i + 1))
-	done
-	ok "every armada-kv member holds the same key space at revision $_rev ($_refn keys)"
-	cli cluster events --since 1h | grep -q StateMoved || fail "no StateMoved event"
-	ok "StateMoved recorded"
-	on 1 'armadad backup -o /root/e2e-kv-backup.tar.gz >/dev/null 2>&1 && tar -tzf /root/e2e-kv-backup.tar.gz | grep -qx kv.snapshot && rm -f /root/e2e-kv-backup.tar.gz' ||
-		fail "armadad backup of armada-kv's state on $(host 1 1)"
-	ok "armadad backup takes armada-kv's snapshot"
-	if ! on 1 'armadad doctor' >"$WORK/doctor" 2>&1; then :; fi
-	grep -E '^\[FAIL\]' "$WORK/doctor" >&2 && fail "armadad doctor on $(host 1 1) after the move"
-	ok "armadad doctor passes on $(host 1 1) after the move"
-elif want move; then
-	ok "$E2E_TO has no armada-kv move; the move scenario is skipped"
-fi
 
 log "passed in $((($(date +%s) - STARTED) / 60)) minutes (scenarios: ${E2E_ONLY:-all})"
