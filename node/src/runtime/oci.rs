@@ -715,8 +715,11 @@ pub fn app_spec(r: &SpecRequest, s: &ContainerSpec, host: &Host) -> Result<Spec,
         ));
     }
     let h = hostname(&s.name);
-    b.env(&s.env);
+    // HOSTNAME names the container unless the spec sets it: the spec's env
+    // comes after it, so an app's own HOSTNAME (a server's listen address,
+    // say) reaches its process.
     b.env(&[format!("HOSTNAME={h}")]);
+    b.env(&s.env);
     b.s.hostname = h;
     b.namespace("network", &r.netns);
     b.namespace("cgroup", "");
@@ -858,6 +861,40 @@ mod tests {
             "web@abc"
         );
         assert_eq!(shim_group("", "/x"), "");
+    }
+
+    #[test]
+    fn spec_env_sets_hostname() {
+        let root = std::env::temp_dir().join(format!("armada-oci-hostname-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/passwd"), "root:x:0:0:root:/root:/bin/sh\n").unwrap();
+        std::fs::write(root.join("etc/group"), "root:x:0:\n").unwrap();
+        let env = |spec_env: &[&str]| {
+            let r = SpecRequest {
+                rootfs: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            let s = ContainerSpec {
+                name: "web-r1-abcd".into(),
+                env: spec_env.iter().map(|x| x.to_string()).collect(),
+                entrypoint: vec!["/app".into()],
+                ..Default::default()
+            };
+            let host = Host {
+                masked: default_masked_paths(),
+                goarch: "amd64".into(),
+                kernel_4_8: true,
+            };
+            let spec = app_spec(&r, &s, &host).expect("app spec");
+            spec.process.expect("process").env
+        };
+        let e = env(&["A=1"]);
+        assert!(e.contains(&"HOSTNAME=web-r1-abcd".to_string()), "{e:?}");
+        assert!(e.contains(&"A=1".to_string()), "{e:?}");
+        let e = env(&["HOSTNAME=0.0.0.0"]);
+        assert!(e.contains(&"HOSTNAME=0.0.0.0".to_string()), "{e:?}");
+        assert!(!e.iter().any(|v| v == "HOSTNAME=web-r1-abcd"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
