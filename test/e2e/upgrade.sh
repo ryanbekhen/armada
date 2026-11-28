@@ -570,10 +570,11 @@ if [ "$E2E_FROM_STATE" = etcd ]; then
 	wait_for 600 "the state moved to armada-kv" moved
 	wait_for 180 "control plane has $SERVERS voting members" voting "$SERVERS"
 	wait_for 180 "all $N nodes ready" nodes_ready
+	# Each server switches on its own a few seconds after the move.
+	switched() { on "$1" 'test -d /var/lib/armada/kv && test -d /var/lib/armada/etcd.moved && ! test -e /var/lib/armada/kv.moving && test -f /etc/systemd/system/armada-etcd.service'; }
 	i=1
 	while [ "$i" -le "$SERVERS" ]; do
-		on "$i" 'test -d /var/lib/armada/kv && test -d /var/lib/armada/etcd.moved && test -f /etc/systemd/system/armada-etcd.service' ||
-			fail "$(host "$i" 1) did not move to armada-kv"
+		wait_for 120 "$(host "$i" 1) moved to armada-kv" switched "$i"
 		i=$((i + 1))
 	done
 	ok "every server on armada-kv, etcd's data kept as etcd.moved"
