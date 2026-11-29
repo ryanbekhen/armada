@@ -142,9 +142,11 @@ most 63 characters. It names the app's URL (`<name>.<root domain>` or
 `<name>.internal`), its containers, and its secrets.
 
 The space is not part of the file: the space a command works in
-(`armada space use NAME`, or `--space NAME`) holds the app, where its URLs become `<name>.<space>.<root
-domain>` and `<name>.<space>.internal` (ADR 0026). A `space` field in
-the file is refused.
+(`armada space use NAME`, or `--space NAME`) holds the app, where its URLs become `<name>--<space>.<root
+domain>` (one level under the root domain, so its wildcard certificate
+covers it) and `<name>.<space>.internal` (ADR 0026). For an external app
+of a space other than `default`, `<name>--<space>` must fit in 63
+characters. A `space` field in the file is refused.
 
 ### `image` (required)
 

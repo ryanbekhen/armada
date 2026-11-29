@@ -38,7 +38,9 @@ revisions:
 - **Labels.** A label is a name like an app's, unique within the app. It
   is required for weight 0: such a revision runs and is reached only
   through its label.
-  - `<label>--<app>` must fit in 63 characters.
+  - `<label>--<app>` must fit in 63 characters, the app as its host
+    names it (`<label>--<name>--<space>` in a space other than `default`,
+    ADR 0026).
   - App names cannot contain `--`, so a label's host never collides with an
     app's.
 - **Not part of a revision.** Traffic is stored with the app, not in the
@@ -70,7 +72,9 @@ revisions:
   - Weights change through the Runtime API without a reload.
   - Each label gets a backend of its own with only its revision's replicas.
     It is served at `<label>--<app>.internal`, and for external apps at
-    `<label>--<app>.<root domain>`, which the wildcard certificate covers.
+    `<label>--<app>.<root domain>` (`<label>--<name>--<space>` for an app
+    of a space other than `default`, ADR 0026), which the wildcard
+    certificate covers.
     Labels do not apply to custom domains.
   - Health checks use the newest revision's readiness path.
   - Each request is balanced on its own. With `ingress.sticky` (ADR 0036) a

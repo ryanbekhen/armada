@@ -687,9 +687,14 @@ metrics show apps of other spaces by that ID, and so do their revisions
 (`web.staging--r1`) and replicas. Lists show the space's items, and
 every space's with `-A` (`--all-spaces`). Internal apps of a space are reached at
 `NAME.SPACE.internal`, or by `NAME` alone from apps of the same space,
-and external apps without domains at
-`NAME.SPACE.<root domain>`, with a certificate of their own (a wildcard
-certificate covers only one level).
+and external apps at `NAME--SPACE.<root domain>`: one level under the
+root domain, like the apps of `default`, so the root domain's wildcard
+certificate, and a CDN's, covers them too. `NAME--SPACE` must fit in 63
+characters, and a traffic label of such an app is at
+`LABEL--NAME--SPACE.<root domain>`. Names never hold `--`, so these
+hosts only meet in one case: app `canary` of space `web` and label
+`canary` of app `web` in `default` are both `canary--web`, and the app
+keeps the host (the label's app records a `RouteConflict` event).
 
 ### Network isolation
 
