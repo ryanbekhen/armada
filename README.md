@@ -177,3 +177,7 @@ does.
 commercially. Armada's dependencies and the container runtime it embeds
 are under licenses that allow the same; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 lists them and what passing Armada on requires.
+
+<p align="center">
+  <b>Karya anak bangsa</b> · Proudly built in Indonesia 🇮🇩
+</p>
