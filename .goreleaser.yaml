@@ -78,7 +78,10 @@ archives:
       - third_party/licenses/*
       - src: build/licenses-rust/**/*
         dst: licenses/rust
-      - src: build/licenses-runtime/**/*
+      # `**` (not `**/*`) takes the top's PROGRAMS.txt too, and with it the
+      # programs' directories keep their names: GoReleaser keeps a glob's
+      # files relative to their longest common prefix.
+      - src: build/licenses-runtime/**
         dst: licenses/runtime
       # Where the runtime pack's sources are: the release's
       # armada_<version>_runtime-sources.tar.gz (ADR 0056), named with

@@ -234,11 +234,43 @@ fn licenses(f: &Flags) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let programs = source_licenses(&lock, &cache, &out)?;
+    write_programs_index(&out)?;
     println!(
         "{}: license texts from the sources of {programs} pinned programs",
         out.display()
     );
     Ok(())
+}
+
+/// PROGRAMS.txt at the top of DIR: every license file written below it, as
+/// `<name>@<version>/<file>`. Release archives carry DIR as
+/// licenses/runtime, and a file at its top keeps the programs' directories
+/// in the archive (GoReleaser maps a glob's files relative to their longest
+/// common prefix).
+fn write_programs_index(out: &std::path::Path) -> Result<(), String> {
+    let mut lines = Vec::new();
+    let mut dirs: Vec<_> = std::fs::read_dir(out)
+        .map_err(|e| format!("{}: {e}", out.display()))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    dirs.sort();
+    for d in &dirs {
+        let mut files: Vec<_> = std::fs::read_dir(out.join(d))
+            .map_err(|e| format!("{}/{d}: {e}", out.display()))?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        lines.extend(files.into_iter().map(|f| format!("{d}/{f}")));
+    }
+    let text = format!(
+        "License texts of the runtime pack's programs, from their pinned sources:\n\n{}\n",
+        lines.join("\n")
+    );
+    std::fs::write(out.join("PROGRAMS.txt"), text)
+        .map_err(|e| format!("{}/PROGRAMS.txt: {e}", out.display()))
 }
 
 /// The license files the sources of the artifacts that ship them name

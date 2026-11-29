@@ -85,6 +85,7 @@ for arch in amd64 arm64; do
 	[ ! -e "$full/licenses/runtime/MODULES.txt" ] || fail "linux_$arch: holds licenses/runtime/MODULES.txt of etcd's modules"
 	# No source in the archives: where the asset is, and what it holds.
 	[ ! -e "$full/source" ] || fail "linux_$arch: holds source/; the runtime's sources are $asset"
+	[ -f "$full/licenses/runtime/PROGRAMS.txt" ] || fail "linux_$arch: no licenses/runtime/PROGRAMS.txt"
 	pointer=$full/licenses/runtime/SOURCES.txt
 	[ -f "$pointer" ] || fail "linux_$arch: no licenses/runtime/SOURCES.txt"
 	grep -q "armada_<version>_runtime-sources.tar.gz" "$pointer" || fail "linux_$arch: licenses/runtime/SOURCES.txt does not name the sources asset"
