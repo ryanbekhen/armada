@@ -63,6 +63,14 @@ not use: an app spec with either is refused, and a node leaves either out of
 its proxy. 2379 and 2380 (etcd's) stay refused as well through this
 release.
 
+External apps of a space other than `default` are served one level under
+the root domain, at `<name>--<space>.<root domain>` (traffic labels at
+`<label>--<name>--<space>`), since the release after v0.1.0-beta.6; the
+two-level `<name>.<space>.<root domain>` is no longer served. Point links
+and DNS records that name an app of a space at the new host. Apps of
+`default`, custom domains, and internal names (`<name>.<space>.internal`)
+are unchanged.
+
 ## Versions side by side
 
 A cluster is upgraded one machine at a time, so versions mix for a while

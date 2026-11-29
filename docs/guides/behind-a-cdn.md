@@ -54,13 +54,14 @@ armada cluster update --root-domain example.com
   shows it. The leader restarts its control plane within a second or two to
   use it, and the command waits for it; apps keep serving.
 - The root domain gets one wildcard certificate, `*.example.com`. Every
-  app's `<app>.example.com`, every verified custom domain one label under
+  app's `<app>.example.com` (`shop--staging.example.com` for app `shop`
+  of space `staging`), every verified custom domain one label under
   the root (`www.example.com`), and every traffic label
   (`canary--web.example.com`) is served with it, so new apps need no new
   certificate.
-- The root domain itself, used as a custom domain, and deeper names under it
-  (`shop.staging.example.com`, the URL of an app in space `staging`) get
-  certificates of their own, also through DNS-01.
+- The root domain itself, used as a custom domain, and deeper custom
+  domains under it (`shop.eu.example.com`) get certificates of their own,
+  also through DNS-01.
 - Custom domains outside the root domain keep HTTP-01, which needs the ACME
   CA to reach port 80 of your nodes through the CDN. Prefer names under the
   root domain.
@@ -79,8 +80,10 @@ Records you set for specific names (`www`, `admin`) work the same way.
 Two rules come from the CDN, not from Armada:
 
 - **Proxy only names one level under the zone** (`shop.example.com`). The
-  CDN's free certificate does not cover `shop.staging.example.com`: keep
-  such names, and a root domain like `apps.example.com`, "DNS only".
+  CDN's free certificate does not cover `shop.eu.example.com`: keep such
+  custom domains, and a root domain like `apps.example.com`, "DNS only".
+  Every name Armada gives an app is one level under the root domain, apps
+  of other spaces included (`shop--staging.example.com`).
 - **Set the zone's SSL/TLS mode to Full (strict)**, so the CDN checks the
   certificate your nodes serve. Anything weaker lets someone between the
   CDN and your nodes read the traffic.

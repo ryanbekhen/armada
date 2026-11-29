@@ -43,6 +43,18 @@ cluster.
   - metrics and event labels.
   A space of at most 30 characters keeps container names within the
   runtime's limit.
+- **Hosts under the root domain.** The ID's dot would put an app of a
+  space two levels under the root domain, where no wildcard certificate
+  reaches, a CDN's included. So the public host joins name and space with
+  `--` instead: `<name>.<root domain>` in `default`,
+  `<name>--<space>.<root domain>` elsewhere, and a traffic label's
+  `<label>--<name>--<space>.<root domain>` (`armada_spec::validate::public_name`).
+  Names never hold `--`, so the parts stay apart. Deploy refuses an
+  external app of a space whose `<name>--<space>` passes 63 characters.
+  One pair still meets: app `canary` of space `web` and label `canary` of
+  app `web` in `default` are both `canary--web`; the app keeps the host
+  whatever order the apps come in, and the label's app records a
+  `RouteConflict` event.
 - Domains stay cluster-wide (`domains/<domain>`) and record the space
   that owns them: a domain verified by one space cannot be claimed by
   another.

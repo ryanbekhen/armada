@@ -154,7 +154,7 @@ Revision: web.shop--r1
 Image:    ghcr.io/acme/web:4.0.2
 Ready:    2/2
 Ingress:  external
-URLs:     https://web.shop.example.com/
+URLs:     https://web--shop.example.com/
 ...
 ```
 
@@ -305,7 +305,7 @@ Internal names do not cross spaces. If `shop` calls `payments`, either:
 - **Or call the other team's public API**: make the `payments` service
   `type: external` and have it authenticate its callers, with a token as a
   secret of each caller. External apps of a space without a custom domain
-  are at `https://NAME.SPACE.<root domain>`.
+  are at `https://NAME--SPACE.<root domain>`.
 
 Spaces share each node's kernel. They separate services you operate; they
 do not contain code someone hostile wrote. For that, use restricted nodes

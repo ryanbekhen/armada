@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use armada_proto::armada::v1::*;
 use armada_spec::validate::{
-    DEFAULT_SPACE, LATEST_REVISION, MAX_TRAFFIC_TARGETS, internal_host, label_host, validate_domain,
+    DEFAULT_SPACE, LATEST_REVISION, MAX_TRAFFIC_TARGETS, internal_host, label_host, public_name,
+    validate_domain,
 };
 use armada_spec::{
     App as Spec, INGRESS_EXTERNAL, INGRESS_INTERNAL, INGRESS_NONE, Ingress, MAIN_CONTAINER,
@@ -85,7 +86,7 @@ fn root_host(name: &str, root: &str) -> String {
     if root.is_empty() {
         return String::new();
     }
-    let h = format!("{name}.{root}");
+    let h = format!("{}.{root}", public_name(name));
     if validate_domain(&h).is_err() {
         return String::new();
     }
@@ -200,11 +201,11 @@ impl Server {
         let name = label_host(label, &app.name);
         let mut prefix = format!("http://{}", internal_host(&name));
         if ing.typ == INGRESS_EXTERNAL {
-            let root = self.root_domain().await;
-            if root.is_empty() || validate_domain(&format!("{name}.{root}")).is_err() {
+            let h = root_host(&name, &self.root_domain().await);
+            if h.is_empty() {
                 return Vec::new();
             }
-            prefix = format!("{}://{name}.{root}", self.public_scheme());
+            prefix = format!("{}://{h}", self.public_scheme());
         }
         app_routes(sp)
             .iter()
