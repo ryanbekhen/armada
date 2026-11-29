@@ -270,11 +270,43 @@ pub fn start_notice(current: &str) -> Box<dyn FnOnce(Duration) -> String> {
 /// Latest: the newest stable release, else the newest pre-release.
 pub fn latest() -> Result<String, String> {
     let body = get(API_HOST, &format!("/repos/{REPO}/releases?per_page=100"))?;
-    let list: Vec<serde_json::Value> =
-        serde_json::from_slice(&body).map_err(|e| format!("look for the latest release: {e}"))?;
+    latest_of(&body)
+}
+
+/// The latest release in a body of GitHub's release list: the newest stable
+/// release by version, else the newest published pre-release. The list is
+/// read one release at a time and stops at the first that is cut short, so
+/// a body cut at the read limit still gives the releases before the cut
+/// (GitHub lists the newest first, each with its notes and assets, and 100
+/// of them pass a mebibyte).
+fn latest_of(body: &[u8]) -> Result<String, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("look for the latest release: {e}");
+    let mut rest = body.trim_ascii_start();
+    rest = rest
+        .strip_prefix(b"[")
+        .ok_or_else(|| fail(&"the answer is not a list of releases"))?;
     let mut stable = String::new();
     let mut newest = String::new();
-    for r in list {
+    let mut read = 0usize;
+    loop {
+        rest = rest.trim_ascii_start();
+        if let Some(r) = rest.strip_prefix(b",") {
+            rest = r.trim_ascii_start();
+        }
+        if rest.is_empty() || rest.starts_with(b"]") {
+            break;
+        }
+        let mut values =
+            serde_json::Deserializer::from_slice(rest).into_iter::<serde_json::Value>();
+        let r = match values.next() {
+            Some(Ok(r)) => r,
+            // Cut short at the read limit: what came before it counts.
+            Some(Err(e)) if e.is_eof() && read > 0 => break,
+            Some(Err(e)) => return Err(fail(&e)),
+            None => break,
+        };
+        rest = &rest[values.byte_offset()..];
+        read += 1;
         let tag = r.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
         let draft = r.get("draft").and_then(|d| d.as_bool()).unwrap_or(false);
         if draft || !is_release(tag) {
@@ -426,13 +458,11 @@ fn parse_response(raw: &[u8]) -> Result<Vec<u8>, String> {
     if code != 200 {
         return Err(fail(&status));
     }
-    let mut body = if chunked {
+    Ok(if chunked {
         dechunk(body)
     } else {
         body.to_vec()
-    };
-    body.truncate(1 << 20);
-    Ok(body)
+    })
 }
 
 fn dechunk(mut b: &[u8]) -> Vec<u8> {
@@ -467,6 +497,48 @@ mod tests {
         assert!(newer("v0.1.0-alpha.10", "v0.1.0-alpha.5"));
         assert!(!newer("v0.1.0-alpha.5", "v0.1.0-alpha.10"));
         assert!(!newer("dev", "v0.1.0"));
+    }
+
+    #[test]
+    fn release_lists() {
+        let notes = "x".repeat(20_000);
+        let mut list = Vec::new();
+        for n in (1..=99).rev() {
+            list.push(format!(
+                r#"{{"tag_name":"v0.1.0-alpha.{n}","draft":false,"body":"{notes}"}}"#
+            ));
+        }
+        list.insert(
+            0,
+            r#"{"tag_name":"v0.1.0-beta.6","draft":false}"#.to_string(),
+        );
+        list.insert(
+            0,
+            r#"{"tag_name":"v0.1.0-beta.7","draft":true}"#.to_string(),
+        );
+        let body = format!("[\n{}\n]", list.join(",\n"));
+        assert!(body.len() > 1 << 20, "the list passes a mebibyte");
+        assert_eq!(latest_of(body.as_bytes()).unwrap(), "v0.1.0-beta.6");
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let read = parse_response(answer.as_bytes()).unwrap();
+        assert_eq!(latest_of(&read).unwrap(), "v0.1.0-beta.6");
+        // Cut at the read limit, in the middle of a release.
+        let cut = &body.as_bytes()[..body.len() / 2];
+        assert_eq!(latest_of(cut).unwrap(), "v0.1.0-beta.6");
+        // A stable release wins over newer pre-releases.
+        let mixed = br#"[{"tag_name":"v0.2.0-alpha.1"},{"tag_name":"v0.1.0","draft":false},{"tag_name":"dev"}]"#;
+        assert_eq!(latest_of(mixed).unwrap(), "v0.1.0");
+        assert!(latest_of(b"[]").unwrap_err().contains("no release found"));
+        assert!(
+            latest_of(br#"{"message":"x"}"#)
+                .unwrap_err()
+                .contains("not a list")
+        );
+        assert!(latest_of(br#"[{"tag_name":"#).is_err());
+        assert!(latest_of(br#"[{"tag_name":"v0.1.0"} x]"#).is_err());
     }
 
     #[test]
