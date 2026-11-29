@@ -13,7 +13,9 @@ servers first, one at a time, then nodes.
 ## Decision
 
 **Finding out.** The client's release check (`client/src/release.rs`) asks GitHub's API, in one request for
-the last 100 releases, for the latest release: the newest stable one by
+the last 100 releases (read one at a time, so an answer cut at the
+client's 4 MiB read limit still counts the releases before the cut), for
+the latest release: the newest stable one by
 version, else, while there is none, the newest published pre-release (the
 installer's rule; the API does not list releases in version order), within
 3 seconds, believing only a tag shaped like a release. Versions compare by
