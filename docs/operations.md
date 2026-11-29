@@ -1242,6 +1242,47 @@ same way. An operation that fails says why and
 can be run again. The control plane's own backups (`cluster update
 --backup-url`) are made by the leader.
 
+## Host firewall
+
+Armada binds its ports to the private address and leaves the machine's own
+firewall alone. When the machines run one (ufw, or nftables or iptables
+rules of your own), it has to let through:
+
+| Traffic | Why |
+| --- | --- |
+| 80 and 443/tcp from anywhere | HAProxy, on every node |
+| Everything from the cluster's other machines, on the private interface | The control plane API, armada-kv, joins, HTTP-01 challenges forwarded to the leader, and the cluster network (see the [ports](quickstart.md#what-you-need)) |
+| 53 (UDP and TCP) and 80/tcp in on `armada0` | Containers asking the node's resolver, and calling `<app>.internal` |
+| The port of every internal TCP app in on `armada0` | Containers calling a [TCP app](#tcp-apps-inside-the-cluster) |
+| The metrics port, once set, on **every** server | The scraper; only the leader answers, and any server can become the leader ([metrics](#metrics)) |
+
+With ufw, on a machine whose private interface is `eth1`, in a cluster
+whose other machines are `10.0.0.6` and `10.0.0.7` and whose Prometheus
+is at `10.0.0.9`:
+
+```bash
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow in on eth1 from 10.0.0.6           # each other machine of the cluster
+sudo ufw allow in on eth1 from 10.0.0.7
+sudo ufw allow in on armada0 to any port 53
+sudo ufw allow in on armada0 to any port 80 proto tcp
+sudo ufw allow from 10.0.0.9 to any port 9443 proto tcp   # on every server
+```
+
+An app inside the cluster that reads the metrics endpoint connects from its
+container's address, not its node's: allow the cluster CIDR
+(`10.120.0.0/16` unless `armadad init --cluster-cidr` set another) to the
+metrics port on every server instead. Only containers of a space that is
+not isolated from the platform reach the servers at all
+([network isolation](#network-isolation)).
+
+Traffic between containers and out of them is forwarded through Armada's
+own rules, which come before ufw's, so ufw's `deny (routed)` default can
+stay. `armadad doctor` (`firewall`) warns when ufw is active without the
+two `armada0` rules. A server or node added later needs the rules too,
+and the existing machines need a rule for it.
+
 ## How requests reach replicas
 
 Every node's HAProxy serves the app's public domains and `<app>.internal`,
@@ -1755,7 +1796,9 @@ of a name at once. Certificates created before Armada recorded them (before
 v0.1.0-alpha.20) keep working until their name is revoked or given a new
 one.
 
-Scrape every server. Only the leader answers, so exactly one target is up:
+Scrape every server, and open the port to the scraper on every one of
+them in the [host firewall](#host-firewall). Only the leader answers, so
+exactly one target is up:
 
 ```yaml
 scrape_configs:
