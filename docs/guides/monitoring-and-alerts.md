@@ -118,6 +118,12 @@ https://10.0.0.5:9443/metrics,https://10.0.0.6:9443/metrics,https://10.0.0.7:944
   certificate.
 - When you add or remove a server, update the list (`armada server list`
   shows the addresses).
+- A program running as an app in the cluster connects from its
+  container's address. Allow the cluster CIDR (`10.120.0.0/16` by default)
+  to the metrics port on every server in the machines' own firewall
+  ([host firewall](../operations.md#host-firewall)), and run it in a space
+  that is not isolated from the platform: isolated spaces cannot reach
+  the servers.
 
 ## 4. Know the metrics that matter
 
@@ -322,7 +328,8 @@ app.
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Every target is down | The metrics port is not set, or Prometheus cannot reach the private addresses | `armada cluster show`; check the provider firewall between Prometheus and the servers |
+| Every target is down | The metrics port is not set, or Prometheus cannot reach the private addresses | `armada cluster show`; check the provider firewall and the [host firewall](../operations.md#host-firewall) between Prometheus and the servers |
+| Scrapes work until the leader changes, then every target is down | The metrics port is open only on the server that led before | Open it on every server ([host firewall](../operations.md#host-firewall)) |
 | TLS errors in Prometheus | `server_name` missing, or files from another cluster | Set `server_name: armada-server`; create the credentials again |
 | `403` with a message about a metrics certificate | Prometheus presents another certificate (a node's, say) | Use the files `armada metrics credentials` wrote |
 | Gaps of a few seconds | The leader changed; another server now answers | Nothing to do; scrape every server |

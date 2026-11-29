@@ -53,10 +53,13 @@ Ports:
 | 7445, 7446/tcp | Other control plane servers only (armada-kv, the control plane's state) |
 | 4789/udp | Every node, on the private network only (cluster network, `plain` mode) |
 | 51820/udp | Every node, on the private network only (cluster network, `wireguard` mode) |
+| 9443/tcp (the metrics port, once set) | Your metrics scraper, on every control plane server: only the leader answers, and the leader changes |
 
 Armada binds everything except 80 and 443 to the private IP. On providers
 that map the public IP onto the private interface (1:1 NAT), block those
-ports in the provider's firewall as well.
+ports in the provider's firewall as well. A firewall on the machines
+themselves (ufw, say) needs a few more rules: see
+[host firewall](operations.md#host-firewall).
 
 ## 1. Install
 
