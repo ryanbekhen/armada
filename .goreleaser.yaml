@@ -80,10 +80,6 @@ archives:
         dst: licenses/rust
       - src: build/licenses-runtime/**/*
         dst: licenses/runtime
-      # The glob above takes the modules' directories only; a single file's
-      # dst is its full path.
-      - src: build/licenses-runtime/MODULES.txt
-        dst: licenses/runtime/MODULES.txt
       # Where the runtime pack's sources are: the release's
       # armada_<version>_runtime-sources.tar.gz (ADR 0056), named with
       # every file it holds. The archives carry no source.
