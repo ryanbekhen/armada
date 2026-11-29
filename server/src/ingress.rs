@@ -25,7 +25,7 @@ use armada_spec::go::{Addr, Prefix, parse_addr, parse_prefix, quote};
 use armada_spec::validate::{
     CORS_METHOD_NAMES, INTERNAL_SUFFIX, MAX_ALLOW, MAX_CORS_HEADERS, MAX_CORS_ORIGINS,
     MAX_IP_RANGES, app_id, check_tcp_port, internal_host, ip_ranges, label_host, parse_ip_range,
-    split_app_id, valid_app_id, valid_cors_header, valid_cors_origin, valid_host_name,
+    public_name, split_app_id, valid_app_id, valid_cors_header, valid_cors_origin, valid_host_name,
     validate_domain, validate_probe_path, validate_route_path,
 };
 use armada_spec::{App as Spec, INGRESS_EXTERNAL, INGRESS_NONE, Ingress, MAX_REPLICAS};
@@ -711,7 +711,7 @@ fn root_host(name: &str, root: &str) -> String {
     if root.is_empty() {
         return String::new();
     }
-    let h = format!("{name}.{root}");
+    let h = format!("{}.{root}", public_name(name));
     if validate_domain(&h).is_err() {
         return String::new();
     }
@@ -736,9 +736,13 @@ fn app_hosts(app: &App, root: &str, verified: &BTreeSet<String>) -> Vec<String> 
 }
 
 /// Every host under the root domain an external app or one of
-/// its labelled revisions is served at, with its backend.
+/// its labelled revisions is served at, with its backend. An app's own
+/// host wins over a labelled revision's that lands on the same name
+/// (`canary--web` is both app canary of space web and revision label
+/// canary of app web in default), whatever order the apps come in.
 fn root_hosts(apps: &[App], root: &str) -> HashMap<String, String> {
     let mut hosts = HashMap::new();
+    let mut labels = Vec::new();
     for app in apps {
         let Some(ing) = &spec_of(app).ingress else {
             continue;
@@ -760,9 +764,12 @@ fn root_hosts(apps: &[App], root: &str) -> HashMap<String, String> {
             let name = label_host(&t.label, &app.name);
             let h = root_host(&name, root);
             if !h.is_empty() {
-                hosts.insert(h, name);
+                labels.push((h, name));
             }
         }
+    }
+    for (h, name) in labels {
+        hosts.entry(h).or_insert(name);
     }
     hosts
 }
@@ -1248,8 +1255,8 @@ impl Server {
                         });
                     }
                     // Labels serve under the root domain only.
-                    let h = format!("{name}.{root}");
-                    if !external || root.is_empty() || validate_domain(&h).is_err() {
+                    let h = root_host(&name, &root);
+                    if !external || h.is_empty() {
                         continue;
                     }
                     for (path, strip) in &routes {
@@ -1662,6 +1669,91 @@ mod tests {
 
     fn p(s: &str) -> Prefix {
         parse_prefix(s).unwrap()
+    }
+
+    fn external(id: &str, traffic: &[(&str, &str)]) -> App {
+        let name = id.split('.').next().unwrap();
+        let y = format!("name: {name}\nimage: nginx\ningress:\n  type: external\n  port: 80\n");
+        let z = armada_spec::gotime::Time::zero;
+        App {
+            name: id.into(),
+            active_revision: format!("{id}--r1"),
+            target_revision: format!("{id}--r1"),
+            replicas: 1,
+            spec: Some(std::sync::Arc::new(
+                armada_spec::parse(y.as_bytes()).unwrap(),
+            )),
+            rollout_state: String::new(),
+            rollout_message: String::new(),
+            rollout_progress_at: z(),
+            created_at: z(),
+            updated_at: z(),
+            last_scheduled: z(),
+            traffic: traffic
+                .iter()
+                .map(|(label, rev)| armada_spec::TrafficTarget {
+                    revision: rev.to_string(),
+                    weight: 50,
+                    label: label.to_string(),
+                })
+                .collect(),
+            removing: false,
+            scaled_at: z(),
+        }
+    }
+
+    #[test]
+    fn one_level_under_the_root_domain() {
+        assert_eq!(root_host("web", "apps.test"), "web.apps.test");
+        assert_eq!(root_host("web.shop", "apps.test"), "web--shop.apps.test");
+        assert_eq!(
+            root_host(&label_host("canary", "web.shop"), "apps.test"),
+            "canary--web--shop.apps.test"
+        );
+        assert_eq!(root_host("web.shop", ""), "");
+        let long = format!("{}.{}", "a".repeat(40), "b".repeat(30));
+        assert_eq!(root_host(&long, "apps.test"), "");
+        let hosts = root_hosts(
+            &[
+                external(
+                    "web.shop",
+                    &[("canary", "web.shop--r1"), ("blue", "web.shop--r2")],
+                ),
+                external("web", &[]),
+            ],
+            "apps.test",
+        );
+        let mut got: Vec<_> = hosts.iter().map(|(h, b)| format!("{h} {b}")).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "blue--web--shop.apps.test blue--web.shop",
+                "canary--web--shop.apps.test canary--web.shop",
+                "web--shop.apps.test web.shop",
+                "web.apps.test web",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_app_wins_over_a_label_on_its_host() {
+        // canary--web is app canary of space web and label canary of app
+        // web in default: the app keeps it, in either order.
+        for apps in [
+            vec![
+                external("web", &[("canary", "web--r1"), ("blue", "web--r2")]),
+                external("canary.web", &[]),
+            ],
+            vec![
+                external("canary.web", &[]),
+                external("web", &[("canary", "web--r1"), ("blue", "web--r2")]),
+            ],
+        ] {
+            let hosts = root_hosts(&apps, "apps.test");
+            assert_eq!(hosts["canary--web.apps.test"], "canary.web");
+            assert_eq!(hosts["blue--web.apps.test"], "blue--web");
+        }
     }
 
     #[test]

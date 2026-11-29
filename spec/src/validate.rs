@@ -396,6 +396,27 @@ impl Validator {
         }
     }
 
+    /// An external app of a space other than default is served at
+    /// `<name>--<space>` under the root domain: one DNS label.
+    fn public_name(&mut self, a: &App) {
+        let external = a
+            .ingress
+            .as_ref()
+            .is_some_and(|i| i.typ == INGRESS_EXTERNAL && !Ingress::tcp(Some(i)));
+        if !external || !valid_name(&a.name) || !valid_space(&a.space) {
+            return;
+        }
+        let host = public_name(&a.id());
+        if host.len() > MAX_LABEL_LEN {
+            self.add(
+                "name",
+                format!(
+                    "{host}, the app's name under the root domain, must be at most {MAX_LABEL_LEN} characters: shorten the app's name or its space's"
+                ),
+            );
+        }
+    }
+
     fn ingress(&mut self, ing: Option<&Ingress>, this: &str) {
         let Some(i) = ing else { return };
         if i.timeout.0 != 0 && (i.timeout.0 < go::SECOND || i.timeout.0 > MAX_INGRESS_TIMEOUT) {
@@ -1734,6 +1755,7 @@ impl App {
         v.secret_files(&self.secret_files);
         v.registry(self.registry.as_ref(), &self.image);
         v.ingress(self.ingress.as_ref(), &self.name);
+        v.public_name(self);
         if self.drain.0 != 0 && (self.drain.0 < go::SECOND || self.drain.0 > MAX_DRAIN) {
             v.add(
                 "drain",
@@ -1877,6 +1899,16 @@ pub fn label_host(label: &str, app: &str) -> String {
     format!("{label}--{app}")
 }
 
+/// PublicName: the first DNS label Armada gives an app ID or a LabelHost
+/// of one under the root domain. The space joins the name with `--`
+/// instead of a dot, so every app is one level under the root domain,
+/// where a wildcard certificate (a CDN's too) covers it: `web`,
+/// `web--shop` (app web of space shop), `canary--web--shop`. Names never
+/// hold `--`, so the parts stay apart.
+pub fn public_name(name: &str) -> String {
+    name.replacen('.', "--", 1)
+}
+
 fn host_label(id: &str) -> &str {
     id.split_once('.').map_or(id, |(n, _)| n)
 }
@@ -1974,13 +2006,13 @@ pub fn check_traffic(app: &str, traffic: &[TrafficTarget], allow_latest: bool) -
                 format!("{f}.label"),
                 "must be lowercase letters, digits, and single hyphens, starting with a letter",
             );
-        } else if t.label.len() + 2 + host_label(app).len() > 63 {
+        } else if t.label.len() + 2 + public_name(app).len() > 63 {
             v.add(
                 format!("{f}.label"),
                 format!(
                     "{}--{} must be at most 63 characters",
                     t.label,
-                    host_label(app)
+                    public_name(app)
                 ),
             );
         } else if labels.contains(&t.label) {
@@ -2544,6 +2576,41 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_names() {
+        assert_eq!(public_name("web"), "web");
+        assert_eq!(public_name("web.shop"), "web--shop");
+        assert_eq!(
+            public_name(&label_host("canary", "web.shop")),
+            "canary--web--shop"
+        );
+        assert_eq!(public_name(&label_host("canary", "web")), "canary--web");
+    }
+
+    #[test]
+    fn an_external_app_of_a_space_fits_one_label() {
+        let spec = |name: &str, space: &str, typ: &str| {
+            let y = format!("name: {name}\nimage: nginx\ningress:\n  type: {typ}\n  port: 80\n");
+            let mut a = crate::parse(y.as_bytes()).unwrap();
+            a.space = space.to_string();
+            a.validate()
+        };
+        let name = "a".repeat(40);
+        let space = "b".repeat(21); // 40 + 2 + 21 = 63
+        assert!(spec(&name, &space, "external").is_ok());
+        let space = "b".repeat(22);
+        let errs = spec(&name, &space, "external").unwrap_err();
+        assert_eq!(errs.len(), 1);
+        assert_eq!(errs[0].field, "name");
+        assert!(errs[0].msg.starts_with(&format!(
+            "{name}--{space}, the app's name under the root domain, must be at most 63"
+        )));
+        // Only external apps of a space other than default have such a host.
+        assert!(spec(&name, &space, "internal").is_ok());
+        assert!(spec(&"a".repeat(63), "", "external").is_ok());
+        assert!(spec(&"a".repeat(63), "default", "external").is_ok());
+    }
 
     #[test]
     fn armada_kv_ports_are_reserved() {

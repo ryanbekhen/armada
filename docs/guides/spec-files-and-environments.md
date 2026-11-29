@@ -248,7 +248,7 @@ armada domain verify api.staging.example.com
 
 A domain belongs to one space, so staging and production need different
 domains. Until it is verified, the app is reachable at
-`https://api.staging.apps.example.com`.
+`https://api--staging.apps.example.com`.
 
 ## 5. Promote the same image to production
 
@@ -320,8 +320,8 @@ armada app list -A
 
 ```
 SPACE     NAME  READY  STATE  REVISION            IMAGE                   URL
-production  api   2/2    ready  api.production--r1  ghcr.io/acme/api:1.4.2  https://api.production.apps.example.com/
-staging     api   1/1    ready  api.staging--r2     ghcr.io/acme/api:1.5.0  https://api.staging.apps.example.com/
+production  api   2/2    ready  api.production--r1  ghcr.io/acme/api:1.4.2  https://api--production.apps.example.com/
+staging     api   1/1    ready  api.staging--r2     ghcr.io/acme/api:1.5.0  https://api--staging.apps.example.com/
 ```
 
 The list shows the first URL; `armada app show api --space production`
