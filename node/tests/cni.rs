@@ -7,8 +7,12 @@
 //! and every file of the IPAM directory (path, mode, content) compared with
 //! the recording after each step. No root needed.
 //!
-//! loopback: as root in a network namespace of its own only
+//! loopback, and bridge + firewall + loopback + host-local per recording:
+//! as root in a network namespace of its own only
 //! (`sudo unshare -n env ARMADA_NODE_NETNS_TEST=1 <test binary>`).
+//!
+//! firewalld: the pinned firewall plugin and the new code against a
+//! running firewalld, on a lab machine only (`firewalld_like_the_plugin`).
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -163,27 +167,20 @@ fn loopback_as_recorded() {
 
 /// The `*nat` table of saved rules, the portmap plugin's lines left out
 /// (its own replay compares them).
-fn nat_of(lines: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut on = false;
-    for l in lines {
-        if l.starts_with('*') {
-            on = l == "*nat";
-        }
-        if on && !l.contains("HOSTPORT") && !l.contains("CNI-DN-") {
-            out.push(l.clone());
-        }
-    }
-    out
+fn without_portmap(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| !l.contains("HOSTPORT") && !l.contains("CNI-DN-"))
+        .cloned()
+        .collect()
 }
 
-/// What the bridge plugin leaves in a namespace: everything the snapshot
-/// holds but the filter table (the firewall plugin's), the portmap
-/// plugin's NAT rules and route_localnet, and nftables' filter table.
-fn bridge_part(mut ns: snapshot::NsState) -> snapshot::NsState {
-    ns.iptables = nat_of(&ns.iptables);
+/// What the bridge and firewall plugins leave in a namespace: everything
+/// the snapshot holds but the portmap plugin's NAT rules and
+/// route_localnet.
+fn chain_part(mut ns: snapshot::NsState) -> snapshot::NsState {
+    ns.iptables = without_portmap(&ns.iptables);
     ns.sysctls.retain(|k, _| !k.ends_with("/route_localnet"));
-    ns.nft_tables.retain(|t| t != "table ip filter");
     ns
 }
 
@@ -195,11 +192,12 @@ fn run(args: &[&str]) {
     assert!(st.success(), "ip {args:?}");
 }
 
-/// One recording replayed through bridge, loopback, and host-local in
+/// One recording replayed through bridge, firewall, loopback, and host-local in
 /// the calling thread's own network namespace, as the agent drives the
 /// plugins (an ADD that fails is followed by a DEL).
 fn replay_bridge(name: &str, rec: &Value) {
     use armada_node::net::cni::bridge::{self, Conf};
+    use armada_node::net::cni::firewall;
     let subnet = rec["subnet"].as_str().unwrap();
     let range = range_of(subnet);
     let conf = Conf {
@@ -239,6 +237,7 @@ fn replay_bridge(name: &str, rec: &Value) {
             "setup" | "setup-at" => {
                 let (path, end) = new_netns();
                 match bridge::add(&conf, &store, id, "eth0", &path)
+                    .and_then(|a| firewall::add(&[a.address]).map(|()| a))
                     .and_then(|a| loopback::add(&path).map(|()| a))
                 {
                     Ok(a) => {
@@ -271,6 +270,8 @@ fn replay_bridge(name: &str, rec: &Value) {
                         let w = want.strip_prefix("error: ").unwrap_or(want);
                         assert!(w.ends_with(&e), "{at}: {e} vs {w}");
                         let _ = loopback::del(&path);
+                        // No result was cached: the firewall has nothing to release.
+                        firewall::del(&[]).unwrap();
                         bridge::del(&conf, &store, id, "eth0", &path, None).unwrap();
                         drop(end);
                     }
@@ -284,7 +285,13 @@ fn replay_bridge(name: &str, rec: &Value) {
                     .filter(|p| std::fs::metadata(p).is_ok())
                     .unwrap_or_default();
                 loopback::del(&path).unwrap();
-                bridge::del(&conf, &store, id, "eth0", &path, cached.get(id).copied()).unwrap();
+                // libcni removes the cached result with the first DEL: a
+                // second one has none, and its address may be another
+                // container's by then.
+                let cache = cached.remove(id);
+                let addrs: Vec<Ipv4Addr> = cache.map(|c| c.0).into_iter().collect();
+                firewall::del(&addrs).unwrap();
+                bridge::del(&conf, &store, id, "eth0", &path, cache).unwrap();
                 assert_eq!(want, "ok", "{at}");
                 live.remove(id);
             }
@@ -302,9 +309,9 @@ fn replay_bridge(name: &str, rec: &Value) {
             other => panic!("{at}: unknown action {other}"),
         }
 
-        let host = bridge_part(norm.ns(&snapshot::read_ns("").unwrap()));
+        let host = chain_part(norm.ns(&snapshot::read_ns("").unwrap()));
         let mut want_host: snapshot::NsState =
-            bridge_part(serde_json::from_value(step["host"].clone()).unwrap());
+            chain_part(serde_json::from_value(step["host"].clone()).unwrap());
         if verb == "teardown" {
             // The one change on purpose: a released container's masquerade
             // chain is gone even when its namespace was.
@@ -338,7 +345,7 @@ fn replay_bridge(name: &str, rec: &Value) {
 }
 
 #[test]
-fn bridge_as_recorded() {
+fn bridge_and_firewall_as_recorded() {
     // SAFETY: geteuid has no failure.
     if std::env::var_os("ARMADA_NODE_NETNS_TEST").is_none() || unsafe { libc::geteuid() } != 0 {
         eprintln!("skipped: needs root in a network namespace (ARMADA_NODE_NETNS_TEST=1)");
@@ -354,6 +361,135 @@ fn bridge_as_recorded() {
             replay_bridge(&name, &rec);
         })
         .join()
-        .unwrap_or_else(|_| panic!("bridge replay failed"));
+        .unwrap_or_else(|_| panic!("bridge and firewall replay failed"));
     }
+}
+
+/// The firewall's state firewalld keeps for containers: the trusted
+/// zone's sources and the filter table.
+fn firewalld_state() -> (String, String) {
+    let out = |cmd: &str, args: &[&str]| {
+        let o = std::process::Command::new(cmd).args(args).output().unwrap();
+        assert!(o.status.success(), "{cmd} {args:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let filter: Vec<String> = out("iptables-save", &["-t", "filter"])
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split(" [").next().unwrap().to_string())
+        .collect();
+    (
+        out("firewall-cmd", &["--zone=trusted", "--list-sources"]),
+        filter.join("\n"),
+    )
+}
+
+/// The pinned plugin itself, with the input libcni gives it.
+fn firewall_plugin(plugin: &str, cmd: &str, addr: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    let mut conf = serde_json::json!({
+        "cniVersion": "1.0.0", "name": "armada", "type": "firewall",
+    });
+    if let Some(a) = addr {
+        conf["prevResult"] = serde_json::json!({
+            "cniVersion": "1.0.0",
+            "interfaces": [{"name": "eth0", "sandbox": "/run/netns/armada-fw"}],
+            "ips": [{"address": format!("{a}/24"), "gateway": "10.121.0.1", "interface": 0}],
+        });
+    }
+    let mut child = std::process::Command::new(plugin)
+        .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .env("CNI_COMMAND", cmd)
+        .env("CNI_CONTAINERID", "fw")
+        // A namespace of its own: skel refuses the plugin's.
+        .env("CNI_NETNS", "/run/netns/armada-fw")
+        .env("CNI_IFNAME", "eth0")
+        .env("CNI_PATH", Path::new(plugin).parent().unwrap())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(conf.to_string().as_bytes())
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    if o.status.success() {
+        return Ok(());
+    }
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+    Err(v["msg"].as_str().unwrap_or("").to_string())
+}
+
+/// firewalld's backend against the pinned plugin on a machine whose
+/// firewalld runs (a lab VM, never devbox or a node in use): the same
+/// steps through both, the zone's sources and the filter table compared
+/// after each. ARMADA_NODE_FIREWALLD_TEST=1 and ARMADA_CNI_FIREWALL=<the
+/// pack's firewall plugin>, as root, with /run/netns/armada-fw (`ip netns
+/// add armada-fw`) for the plugin's CNI_NETNS.
+#[test]
+fn firewalld_like_the_plugin() {
+    let (Some(_), Ok(plugin)) = (
+        std::env::var_os("ARMADA_NODE_FIREWALLD_TEST"),
+        std::env::var("ARMADA_CNI_FIREWALL"),
+    ) else {
+        eprintln!(
+            "skipped: needs a lab machine running firewalld (ARMADA_NODE_FIREWALLD_TEST=1, ARMADA_CNI_FIREWALL)"
+        );
+        return;
+    };
+    use armada_node::net::cni::firewall;
+    let a2: Ipv4Addr = "10.121.0.2".parse().unwrap();
+    let a3: Ipv4Addr = "10.121.0.3".parse().unwrap();
+    let steps: [(&str, Option<Ipv4Addr>); 7] = [
+        ("ADD", Some(a2)),
+        ("ADD", Some(a2)),
+        ("ADD", Some(a3)),
+        ("DEL", Some(a2)),
+        ("DEL", Some(a2)),
+        ("DEL", None),
+        ("DEL", Some(a3)),
+    ];
+    let start = firewalld_state();
+    let mut theirs = Vec::new();
+    for (cmd, a) in steps {
+        let r = firewall_plugin(&plugin, cmd, a.map(|a| a.to_string()).as_deref());
+        theirs.push((cmd, a, r, firewalld_state()));
+    }
+    assert_eq!(firewalld_state(), start, "the plugin left something");
+    for (i, (cmd, a, r, state)) in theirs.into_iter().enumerate() {
+        let addrs: Vec<Ipv4Addr> = a.into_iter().collect();
+        let ours = match cmd {
+            "ADD" => firewall::add(&addrs),
+            _ => firewall::del(&addrs),
+        };
+        assert_eq!(ours, r, "step {i} ({cmd} {a:?}): the outcome");
+        assert_eq!(
+            firewalld_state(),
+            state,
+            "step {i} ({cmd} {a:?}): the state"
+        );
+        eprintln!("step {i} ({cmd} {a:?}): {r:?}, sources {:?}", state.0);
+    }
+    // An address another zone holds: the same error, word for word.
+    let fwcmd = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("firewall-cmd")
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    fwcmd(&["-q", "--zone=public", "--add-source=10.121.0.4/32"]);
+    let theirs = firewall_plugin(&plugin, "ADD", Some("10.121.0.4"));
+    let ours = firewall::add(&["10.121.0.4".parse().unwrap()]);
+    fwcmd(&["-q", "--zone=public", "--remove-source=10.121.0.4/32"]);
+    eprintln!("another zone's address: {theirs:?}");
+    assert!(theirs.is_err());
+    assert_eq!(ours, theirs, "another zone's address");
+    assert_eq!(firewalld_state(), start);
 }
