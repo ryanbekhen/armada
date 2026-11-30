@@ -49,7 +49,8 @@ produces what the chain produces today:
   container's `eth0` address and default route, and `ipMasq`'s
   `CNI-<hash>` NAT chain, with the hash computed as the plugin computes
   it.
-- **firewall:** the `CNI-FORWARD` chains and rules the plugin installs.
+- **firewall:** the `CNI-FORWARD` chains and rules the plugin installs,
+  or, where firewalld runs, the address in firewalld's `trusted` zone.
 - **portmap:** the `CNI-HOSTPORT-*` and `CNI-DN-<hash>` chains, only for a
   replica with a host port; otherwise nothing runs.
 - **The cache:** the same libcni cache file per container, so a container
@@ -104,11 +105,22 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    One difference from the plugin, on purpose: when a container's
    namespace is gone before its release, the plugin releases the address
    but leaves the masquerade chain behind for good; `bridge::del` removes
-   the chain of the address the cached result holds. On a machine where
-   firewalld runs, the `firewall` plugin adds each address to firewalld's
-   `trusted` zone over D-Bus instead of writing iptables rules; the
-   replacement speaks D-Bus on the system bus socket itself, recorded
-   against a machine running firewalld.
+   the chain of the address the cached result holds. `firewall` done:
+   `firewall.rs` picks the backend per call as the plugin does. Without
+   firewalld it ensures `CNI-FORWARD` and `CNI-ADMIN`, each jumped to
+   first (from FORWARD, and from `CNI-FORWARD`), and appends the
+   address's two rules; DEL removes those rules and leaves the chains.
+   Where firewalld owns its name on the system bus, it adds the address to
+   the `trusted` zone (`addSource`, an address already there being no
+   error) and removes it on DEL (`removeSource`, failures ignored), over
+   `dbus.rs`, a D-Bus client written for this (EXTERNAL authentication,
+   method calls with string arguments, no crate). DEL takes only the
+   cached result's addresses: a second DEL has none, so it never touches
+   the address another container holds by then. The replay compares the
+   filter table too; `firewalld_like_the_plugin` runs the pinned plugin and
+   the new code through the same steps against firewalld on a lab
+   machine, comparing the zone's sources, the filter table, and the error
+   texts.
 4. The agent calls `armada-node`'s code instead of executing the chain,
    behind a setting, then by default; mixed tests: attached by the
    plugins, released by the new code, and the reverse.
