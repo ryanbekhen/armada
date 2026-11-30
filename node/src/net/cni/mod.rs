@@ -3,9 +3,10 @@
 //! plugins' behaviour can be recorded and the code replacing them compared
 //! with the recordings (node/tests/testdata/cni, replayed by
 //! node/tests/cni.rs), and that code as it is written: `hostlocal`
-//! (host-local's addresses) and `loopback`. The agent still runs the
-//! plugins.
+//! (host-local's addresses), `loopback`, and `bridge`. The agent still
+//! runs the plugins.
 
+pub mod bridge;
 pub mod hostlocal;
 pub mod loopback;
 pub mod snapshot;

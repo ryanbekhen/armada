@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 and 2 done)
+- Status: Accepted (steps 1 and 2 done, step 3 under way)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -90,7 +90,25 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    file after each step (no root), and, as root in a network namespace of
    its own, checks `lo` as every recording holds it. The agent still runs
    the plugins.
-3. `bridge`, then `firewall` and `portmap`, the same way.
+3. `bridge`, then `firewall` and `portmap`, the same way. `bridge` done:
+   `bridge.rs` makes the veth pair from the container's namespace
+   (`veth` and 8 random hex digits on the host), sets the port's hairpin
+   and isolation, `accept_ra`, `accept_dad`, `arp_notify`, the address and
+   default route, the gateway on the bridge, IPv4 forwarding, and the
+   `CNI-<hash>` masquerade chain (SHA-512 of network and container ID, 28
+   characters) with the plugin's iptables commands; `node/tests/cni.rs`
+   replays every recording through bridge, loopback, and host-local as
+   root, each case in a network namespace of its own, and compares the
+   host's and every container's namespace (the filter table and portmap's
+   rules left to their own steps) and the cached result after each step.
+   One difference from the plugin, on purpose: when a container's
+   namespace is gone before its release, the plugin releases the address
+   but leaves the masquerade chain behind for good; `bridge::del` removes
+   the chain of the address the cached result holds. On a machine where
+   firewalld runs, the `firewall` plugin adds each address to firewalld's
+   `trusted` zone over D-Bus instead of writing iptables rules; the
+   replacement speaks D-Bus on the system bus socket itself, recorded
+   against a machine running firewalld.
 4. The agent calls `armada-node`'s code instead of executing the chain,
    behind a setting, then by default; mixed tests: attached by the
    plugins, released by the new code, and the reverse.
