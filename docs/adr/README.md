@@ -61,7 +61,7 @@ Every architectural decision that is hard to reverse is recorded here. Copy `000
 | [0055](0055-control-plane-and-client-in-rust.md) | One Rust workspace, two binaries, etcd as a unit | Accepted; etcd as a unit superseded by 0057 |
 | [0056](0056-crun.md) | crun runs the containers | Accepted; runc left the pack after v0.1.0-alpha.44 |
 | [0057](0057-state-store-in-rust.md) | The control plane's state in Armada's own store | Accepted; etcd left in the release after v0.1.0-beta.4 |
-| [0058](0058-container-network-in-rust.md) | The container network in Armada's own code | Proposed |
+| [0058](0058-container-network-in-rust.md) | The container network in Armada's own code | Accepted |
 
 Commands in records before 0032 carry the names of their time; ADR 0032
 lists the command line as it is now.

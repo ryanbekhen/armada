@@ -16,6 +16,8 @@
 
 pub mod cni;
 #[cfg(test)]
+mod cni_record;
+#[cfg(test)]
 mod conformance;
 pub mod exec;
 pub mod files;

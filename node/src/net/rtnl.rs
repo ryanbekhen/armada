@@ -797,6 +797,11 @@ impl Handle {
         }
     }
 
+    /// Every interface's RTM_NEWLINK message as the kernel sent it.
+    pub fn link_messages(&mut self) -> Result<Vec<Vec<u8>>, Errno> {
+        self.answers(&list_links(), RTM_NEWLINK)
+    }
+
     pub fn links(&mut self) -> Result<Vec<Link>, Errno> {
         Ok(self
             .answers(&list_links(), RTM_NEWLINK)?

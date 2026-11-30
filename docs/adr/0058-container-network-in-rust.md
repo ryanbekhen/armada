@@ -1,7 +1,7 @@
 # 0058. The container network in Armada's own code
 
-- Status: Proposed
-- Date: 2026-11-28
+- Status: Accepted (step 1 done)
+- Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
 
@@ -68,6 +68,18 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    removals in every order, a container whose namespace is already gone),
    and record the links, addresses, routes, iptables rules, IPAM files,
    and cache files each step leaves. These recordings are goldens.
+   Done: `scripts/cni-record.sh` runs each case of
+   `agent/src/supervisor/cni_record.rs` as root in a network and mount
+   namespace of its own (a tmpfs on `/run`), through the agent's own
+   `cni::Network` with the plugins of `pack/lock.json`, and writes
+   `node/tests/testdata/cni/<case>.json`: after every step the host's and
+   each container's namespace (`node/src/net/cni/snapshot.rs`: interfaces
+   with their bridge port settings, addresses, routes, the sysctls the
+   network sets, iptables rules, nftables tables, read with Armada's own
+   netlink code) and the IPAM and cache files. veth names and hardware
+   addresses, which the plugins pick at random, are named after their
+   container, so recording again gives the same files; `meta.json` names
+   the plugins, kernel, and iptables they were recorded with.
 2. `loopback` and `host-local` in `armada-node` (`node/src/net/cni`),
    replayed against the recordings.
 3. `bridge`, then `firewall` and `portmap`, the same way.

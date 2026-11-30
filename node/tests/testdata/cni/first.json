@@ -1,0 +1,287 @@
+{
+  "case": "first",
+  "subnet": "10.121.0.0/24",
+  "mtu": 1450,
+  "steps": [
+    {
+      "action": "setup a",
+      "result": "10.121.0.2",
+      "host": {
+        "links": [
+          {
+            "name": "armada0",
+            "kind": "bridge",
+            "mtu": 1450,
+            "up": true,
+            "promisc": false,
+            "noarp": false,
+            "mac": "02:41:0a:79:00:01",
+            "master": "",
+            "peer": false
+          },
+          {
+            "name": "lo",
+            "kind": "",
+            "mtu": 65536,
+            "up": true,
+            "promisc": false,
+            "noarp": false,
+            "mac": "00:00:00:00:00:00",
+            "master": "",
+            "peer": false
+          },
+          {
+            "name": "uplink0",
+            "kind": "dummy",
+            "mtu": 1500,
+            "up": true,
+            "promisc": false,
+            "noarp": true,
+            "mac": "mac-uplink0",
+            "master": "",
+            "peer": false
+          },
+          {
+            "name": "veth-a",
+            "kind": "veth",
+            "mtu": 1450,
+            "up": true,
+            "promisc": false,
+            "noarp": false,
+            "mac": "mac-veth-a",
+            "master": "armada0",
+            "peer": true,
+            "port": {
+              "hairpin": true,
+              "learning": true,
+              "unicast_flood": true
+            }
+          }
+        ],
+        "addrs": [
+          "armada0 10.121.0.1/24 scope global permanent",
+          "lo 127.0.0.1/8 scope host permanent",
+          "lo ::1/128 scope host permanent",
+          "uplink0 10.99.0.1/24 scope global permanent",
+          "uplink0 fe80::link-local/64 scope link permanent",
+          "veth-a fe80::link-local/64 scope link permanent"
+        ],
+        "routes": [
+          "10.121.0.0/24 dev armada0 proto 2 scope link src 10.121.0.1",
+          "10.99.0.0/24 dev uplink0 proto 2 scope link src 10.99.0.1"
+        ],
+        "sysctls": {
+          "ipv4/ip_forward": "1",
+          "ipv6/conf/armada0/accept_ra": "0",
+          "ipv6/conf/armada0/disable_ipv6": "1",
+          "ipv6/conf/armada0/mtu": "1450",
+          "ipv6/conf/veth-a/accept_ra": "0",
+          "ipv6/conf/veth-a/mtu": "1450"
+        },
+        "iptables": [
+          "*filter",
+          ":INPUT ACCEPT [0:0]",
+          ":FORWARD ACCEPT [0:0]",
+          ":OUTPUT ACCEPT [0:0]",
+          ":CNI-ADMIN - [0:0]",
+          ":CNI-FORWARD - [0:0]",
+          "-A FORWARD -m comment --comment \"CNI firewall plugin rules\" -j CNI-FORWARD",
+          "-A CNI-FORWARD -m comment --comment \"CNI firewall plugin admin overrides\" -j CNI-ADMIN",
+          "-A CNI-FORWARD -d 10.121.0.2/32 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+          "-A CNI-FORWARD -s 10.121.0.2/32 -j ACCEPT",
+          "COMMIT",
+          "*nat",
+          ":PREROUTING ACCEPT [0:0]",
+          ":INPUT ACCEPT [0:0]",
+          ":OUTPUT ACCEPT [0:0]",
+          ":POSTROUTING ACCEPT [0:0]",
+          ":CNI-93666c897adaa5afd3f07e36 - [0:0]",
+          "-A POSTROUTING -s 10.121.0.2/32 -m comment --comment \"name: \\\"armada\\\" id: \\\"a\\\"\" -j CNI-93666c897adaa5afd3f07e36",
+          "-A CNI-93666c897adaa5afd3f07e36 -d 10.121.0.0/24 -m comment --comment \"name: \\\"armada\\\" id: \\\"a\\\"\" -j ACCEPT",
+          "-A CNI-93666c897adaa5afd3f07e36 ! -d 224.0.0.0/4 -m comment --comment \"name: \\\"armada\\\" id: \\\"a\\\"\" -j MASQUERADE",
+          "COMMIT"
+        ],
+        "ip6tables": [],
+        "nft_tables": [
+          "table ip nat",
+          "table ip filter"
+        ]
+      },
+      "containers": {
+        "a": {
+          "links": [
+            {
+              "name": "eth0",
+              "kind": "veth",
+              "mtu": 1450,
+              "up": true,
+              "promisc": false,
+              "noarp": false,
+              "mac": "mac-eth0-a",
+              "master": "",
+              "peer": true
+            },
+            {
+              "name": "lo",
+              "kind": "",
+              "mtu": 65536,
+              "up": true,
+              "promisc": false,
+              "noarp": false,
+              "mac": "00:00:00:00:00:00",
+              "master": "",
+              "peer": false
+            }
+          ],
+          "addrs": [
+            "eth0 10.121.0.2/24 scope global permanent",
+            "eth0 fe80::link-local/64 scope link permanent",
+            "lo 127.0.0.1/8 scope host permanent",
+            "lo ::1/128 scope host permanent"
+          ],
+          "routes": [
+            "10.121.0.0/24 dev eth0 proto 2 scope link src 10.121.0.2",
+            "default via 10.121.0.1 dev eth0 proto 3 scope global"
+          ],
+          "sysctls": {
+            "ipv4/conf/eth0/arp_notify": "1",
+            "ipv6/conf/eth0/accept_dad": "0",
+            "ipv6/conf/eth0/mtu": "1450"
+          },
+          "iptables": [],
+          "ip6tables": [],
+          "nft_tables": []
+        }
+      },
+      "ipam": {
+        "armada": {
+          "mode": "d0755",
+          "content": ""
+        },
+        "armada/10.121.0.2": {
+          "mode": "0600",
+          "content": "a\r\neth0"
+        },
+        "armada/last_reserved_ip.0": {
+          "mode": "0600",
+          "content": "10.121.0.2"
+        },
+        "armada/lock": {
+          "mode": "0750",
+          "content": ""
+        }
+      },
+      "cache": {
+        "results": {
+          "mode": "d0700",
+          "content": ""
+        },
+        "results/armada-a-eth0": {
+          "mode": "0600",
+          "content": "{\"kind\":\"cniCacheV1\",\"containerId\":\"a\",\"config\":\"eyJjbmlWZXJzaW9uIjoiMS4wLjAiLCJuYW1lIjoiYXJtYWRhIiwicGx1Z2lucyI6W3siYnJpZGdlIjoiYXJtYWRhMCIsImhhaXJwaW5Nb2RlIjp0cnVlLCJpcE1hc3EiOnRydWUsImlwYW0iOnsiZGF0YURpciI6Ii9ydW4vYXJtYWRhL2NuaS9pcGFtIiwicmFuZ2VzIjpbW3siZ2F0ZXdheSI6IjEwLjEyMS4wLjEiLCJzdWJuZXQiOiIxMC4xMjEuMC4wLzI0In1dXSwicm91dGVzIjpbeyJkc3QiOiIwLjAuMC4wLzAifV0sInR5cGUiOiJob3N0LWxvY2FsIn0sImlzR2F0ZXdheSI6dHJ1ZSwibXR1IjoxNDUwLCJ0eXBlIjoiYnJpZGdlIn0seyJjYXBhYmlsaXRpZXMiOnsicG9ydE1hcHBpbmdzIjp0cnVlfSwic25hdCI6dHJ1ZSwidHlwZSI6InBvcnRtYXAifSx7InR5cGUiOiJmaXJld2FsbCJ9LHsidHlwZSI6Imxvb3BiYWNrIn1dfQ==\",\"ifName\":\"eth0\",\"networkName\":\"armada\",\"netns\":\"/run/armada/netns/<a>\",\"result\":{\"cniVersion\":\"1.0.0\",\"interfaces\":[{\"mac\":\"02:41:0a:79:00:01\",\"name\":\"armada0\"},{\"mac\":\"mac-veth-a\",\"name\":\"veth-a\"},{\"mac\":\"mac-eth0-a\",\"name\":\"eth0\",\"sandbox\":\"/run/armada/netns/<a>\"}],\"ips\":[{\"address\":\"10.121.0.2/24\",\"gateway\":\"10.121.0.1\",\"interface\":2}],\"routes\":[{\"dst\":\"0.0.0.0/0\"}]}}"
+        }
+      }
+    },
+    {
+      "action": "teardown a",
+      "result": "ok",
+      "host": {
+        "links": [
+          {
+            "name": "armada0",
+            "kind": "bridge",
+            "mtu": 1450,
+            "up": true,
+            "promisc": false,
+            "noarp": false,
+            "mac": "02:41:0a:79:00:01",
+            "master": "",
+            "peer": false
+          },
+          {
+            "name": "lo",
+            "kind": "",
+            "mtu": 65536,
+            "up": true,
+            "promisc": false,
+            "noarp": false,
+            "mac": "00:00:00:00:00:00",
+            "master": "",
+            "peer": false
+          },
+          {
+            "name": "uplink0",
+            "kind": "dummy",
+            "mtu": 1500,
+            "up": true,
+            "promisc": false,
+            "noarp": true,
+            "mac": "mac-uplink0",
+            "master": "",
+            "peer": false
+          }
+        ],
+        "addrs": [
+          "armada0 10.121.0.1/24 scope global permanent",
+          "lo 127.0.0.1/8 scope host permanent",
+          "lo ::1/128 scope host permanent",
+          "uplink0 10.99.0.1/24 scope global permanent",
+          "uplink0 fe80::link-local/64 scope link permanent"
+        ],
+        "routes": [
+          "10.121.0.0/24 dev armada0 proto 2 scope link src 10.121.0.1",
+          "10.99.0.0/24 dev uplink0 proto 2 scope link src 10.99.0.1"
+        ],
+        "sysctls": {
+          "ipv4/ip_forward": "1",
+          "ipv6/conf/armada0/accept_ra": "0",
+          "ipv6/conf/armada0/disable_ipv6": "1",
+          "ipv6/conf/armada0/mtu": "1450"
+        },
+        "iptables": [
+          "*filter",
+          ":INPUT ACCEPT [0:0]",
+          ":FORWARD ACCEPT [0:0]",
+          ":OUTPUT ACCEPT [0:0]",
+          ":CNI-ADMIN - [0:0]",
+          ":CNI-FORWARD - [0:0]",
+          "-A FORWARD -m comment --comment \"CNI firewall plugin rules\" -j CNI-FORWARD",
+          "-A CNI-FORWARD -m comment --comment \"CNI firewall plugin admin overrides\" -j CNI-ADMIN",
+          "COMMIT",
+          "*nat",
+          ":PREROUTING ACCEPT [0:0]",
+          ":INPUT ACCEPT [0:0]",
+          ":OUTPUT ACCEPT [0:0]",
+          ":POSTROUTING ACCEPT [0:0]",
+          "COMMIT"
+        ],
+        "ip6tables": [],
+        "nft_tables": [
+          "table ip nat",
+          "table ip filter"
+        ]
+      },
+      "containers": {},
+      "ipam": {
+        "armada": {
+          "mode": "d0755",
+          "content": ""
+        },
+        "armada/last_reserved_ip.0": {
+          "mode": "0600",
+          "content": "10.121.0.2"
+        },
+        "armada/lock": {
+          "mode": "0750",
+          "content": ""
+        }
+      },
+      "cache": {
+        "results": {
+          "mode": "d0700",
+          "content": ""
+        }
+      }
+    }
+  ]
+}
