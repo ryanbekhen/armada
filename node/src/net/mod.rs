@@ -31,6 +31,9 @@
 
 pub mod addr;
 pub mod apply;
+// The program never reads it: the agent's recorder and the tests do.
+#[allow(dead_code)]
+pub mod cni;
 pub mod config;
 pub mod diagnose;
 pub mod firewall;
