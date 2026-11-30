@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (step 1 done)
+- Status: Accepted (steps 1 and 2 done)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -81,7 +81,15 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    container, so recording again gives the same files; `meta.json` names
    the plugins, kernel, and iptables they were recorded with.
 2. `loopback` and `host-local` in `armada-node` (`node/src/net/cni`),
-   replayed against the recordings.
+   replayed against the recordings. Done: `hostlocal.rs` gives and
+   releases addresses with the plugin's files, modes (under the same
+   umask), allocation order, wrap-around, and error texts, and
+   `loopback.rs` brings `lo` up and down in a container's namespace;
+   `node/tests/cni.rs` replays every recorded setup and teardown through
+   `hostlocal::Store` and compares the address or error and every IPAM
+   file after each step (no root), and, as root in a network namespace of
+   its own, checks `lo` as every recording holds it. The agent still runs
+   the plugins.
 3. `bridge`, then `firewall` and `portmap`, the same way.
 4. The agent calls `armada-node`'s code instead of executing the chain,
    behind a setting, then by default; mixed tests: attached by the
