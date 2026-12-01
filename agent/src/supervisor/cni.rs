@@ -3,7 +3,10 @@
 //! portmap, firewall, loopback), run as libcni v1.3 runs them. The
 //! plugins' input, environment, and cache files are what libcni makes, so
 //! a container attached by an earlier release is released from its cache
-//! like any other.
+//! like any other. With agent.json's `containerNetwork` set to `armada`
+//! (ADR 0058, step 4), armada-node's code does the chain's work in process
+//! instead ([`Backend::Armada`]), with the same cache files, so either
+//! releases what the other attached.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,7 +14,12 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use armada_node::net::cni::chain::Chain;
+use armada_node::net::cni::hostlocal::Range;
+use armada_node::net::cni::portmap::Mapping;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -69,6 +77,29 @@ impl Prefix4 {
 impl std::fmt::Display for Prefix4 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.addr, self.bits)
+    }
+}
+
+/// Who does the chain's work (agent.json `containerNetwork`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// The runtime pack's CNI plugins ("" or `plugins`).
+    #[default]
+    Plugins,
+    /// armada-node's code, in process (`armada`).
+    Armada,
+}
+
+impl Backend {
+    pub fn parse(s: &str) -> Result<Backend, String> {
+        match s {
+            "" | "plugins" => Ok(Backend::Plugins),
+            "armada" => Ok(Backend::Armada),
+            other => Err(format!(
+                "containerNetwork {}: neither plugins nor armada",
+                armada_pki::go_quote(other)
+            )),
+        }
     }
 }
 
@@ -355,6 +386,26 @@ struct Rt<'a> {
     id: &'a str,
     netns: &'a str,
     caps: Map<String, Value>,
+    /// The same published port, for armada-node's portmap.
+    maps: Vec<Mapping>,
+}
+
+impl<'a> Rt<'a> {
+    fn new(id: &'a str, netns: &'a str, pm: Option<&PortMapping>) -> Rt<'a> {
+        Rt {
+            id,
+            netns,
+            caps: capability_args(pm),
+            maps: pm
+                .map(|p| Mapping {
+                    host_ip: p.host_ip.clone(),
+                    host_port: p.host_port,
+                    container_port: p.container_port,
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
 }
 
 /// A cache file's contents, as libcni writes them.
@@ -393,6 +444,9 @@ pub struct Network {
     host: Arc<dyn Host>,
     log: Logger,
     ready: tokio::sync::Mutex<bool>,
+    /// armada-node's chain does the work instead of the plugins.
+    armada: AtomicBool,
+    chain: Chain,
 }
 
 /// The plugins have no names of their own.
@@ -429,6 +483,17 @@ impl Network {
             .as_array()
             .map(|a| a.iter().filter_map(|p| p.as_object().cloned()).collect())
             .unwrap_or_default();
+        let chain = Chain {
+            conf: armada_node::net::cni::bridge::Conf {
+                network: NETWORK_NAME.into(),
+                bridge: BRIDGE_NAME.into(),
+                mtu,
+                gateway: bridge.gateway,
+                prefix: bridge.subnet.bits,
+            },
+            ipam_dir: cni_dir.join("ipam"),
+            range: Range::new(bridge.subnet.addr, bridge.subnet.bits, bridge.gateway)?,
+        };
         Ok(Network {
             bridge,
             mtu,
@@ -440,7 +505,30 @@ impl Network {
             host,
             log,
             ready: tokio::sync::Mutex::new(false),
+            armada: AtomicBool::new(false),
+            chain,
         })
+    }
+
+    /// The network with backend doing the chain's work.
+    pub fn with_backend(self, backend: Backend) -> Network {
+        self.set_backend(backend);
+        self
+    }
+
+    /// Who does the chain's work from the next call on (the mixed tests
+    /// switch between steps).
+    pub fn set_backend(&self, backend: Backend) {
+        self.armada
+            .store(backend == Backend::Armada, Ordering::Relaxed);
+    }
+
+    pub fn backend(&self) -> Backend {
+        if self.armada.load(Ordering::Relaxed) {
+            Backend::Armada
+        } else {
+            Backend::Plugins
+        }
     }
 
     /// The configuration list's bytes.
@@ -559,6 +647,9 @@ impl Network {
     /// Adds the container to every plugin of the chain, then caches the
     /// result.
     async fn add(&self, rt: &Rt<'_>) -> Result<CniResult, String> {
+        if self.backend() == Backend::Armada {
+            return self.add_in_process(rt).await;
+        }
         let mut result: Option<CniResult> = None;
         for p in &self.plugins {
             let r = async {
@@ -578,6 +669,29 @@ impl Network {
             result = Some(r);
         }
         let result = result.unwrap_or_default();
+        self.cache_add(&result, rt).map_err(|e| {
+            format!(
+                "failed to set network {} cached result: {e}",
+                armada_pki::go_quote(NETWORK_NAME)
+            )
+        })?;
+        Ok(result)
+    }
+
+    /// add through armada-node's chain: the same result, cached the same
+    /// way.
+    async fn add_in_process(&self, rt: &Rt<'_>) -> Result<CniResult, String> {
+        let (chain, id, netns, maps) = (
+            self.chain.clone(),
+            rt.id.to_string(),
+            rt.netns.to_string(),
+            rt.maps.clone(),
+        );
+        let attached = tokio::task::spawn_blocking(move || chain.add(&id, IFNAME, &netns, &maps))
+            .await
+            .map_err(|e| e.to_string())??;
+        let result: CniResult =
+            serde_json::from_value(attached.result_json()).map_err(|e| e.to_string())?;
         self.cache_add(&result, rt).map_err(|e| {
             format!(
                 "failed to set network {} cached result: {e}",
@@ -645,6 +759,20 @@ impl Network {
                 None
             }
         };
+        if self.backend() == Backend::Armada {
+            let cached = prev.as_ref().and_then(first_prefix);
+            let (chain, id, netns, maps) = (
+                self.chain.clone(),
+                rt.id.to_string(),
+                rt.netns.to_string(),
+                rt.maps.clone(),
+            );
+            tokio::task::spawn_blocking(move || chain.del(&id, IFNAME, &netns, &maps, cached))
+                .await
+                .map_err(|e| e.to_string())??;
+            let _ = fs::remove_file(self.cache_file(rt.id));
+            return Ok(());
+        }
         for p in self.plugins.iter().rev() {
             async {
                 let path = self.find(p)?;
@@ -675,11 +803,7 @@ impl Network {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("network namespace: {e}"))?;
-        let rt = Rt {
-            id,
-            netns: &ns,
-            caps: capability_args(pm),
-        };
+        let rt = Rt::new(id, &ns, pm);
         let res = match self.add(&rt).await {
             Ok(r) => r,
             Err(e) => {
@@ -700,11 +824,7 @@ impl Network {
     /// Attaches the namespace at path, which the caller made, as
     /// id with no port; its address.
     pub async fn setup_at(&self, id: &str, path: &str) -> Result<String, String> {
-        let rt = Rt {
-            id,
-            netns: path,
-            caps: Map::new(),
-        };
+        let rt = Rt::new(id, path, None);
         match self.add(&rt).await {
             Ok(r) => r.first_ip().map_err(|e| format!("network result: {e}")),
             Err(e) => {
@@ -722,12 +842,7 @@ impl Network {
         path: &str,
         pm: Option<&PortMapping>,
     ) -> Result<CniResult, String> {
-        self.add(&Rt {
-            id,
-            netns: path,
-            caps: capability_args(pm),
-        })
-        .await
+        self.add(&Rt::new(id, path, pm)).await
     }
 
     /// Address: the address SetupAt gave id, from the plugins' cache.
@@ -765,11 +880,7 @@ impl Network {
             .flatten()
             .and_then(|r| r.first_ip().ok())
             .and_then(|ip| ip.parse::<Ipv4Addr>().ok());
-        let rt = Rt {
-            id,
-            netns: ns_path,
-            caps: capability_args(pm),
-        };
+        let rt = Rt::new(id, ns_path, pm);
         self.del(&rt).await?;
         if let Some(a) = addr {
             let host = self.host.clone();
@@ -789,6 +900,13 @@ impl Network {
         }
         Ok(())
     }
+}
+
+/// The first address of a cached result with its prefix length: what
+/// armada-node's firewall and bridge release on DEL.
+fn first_prefix(r: &CniResult) -> Option<(Ipv4Addr, u8)> {
+    let (a, p) = r.ips.first()?.address.split_once("/")?;
+    Some((a.parse().ok()?, p.parse().ok().filter(|p| *p <= 32)?))
 }
 
 /// One plugin call: the CNI variables, the input on stdin; a plugin
@@ -906,6 +1024,36 @@ pub fn sorted_keys(v: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backends_by_name() {
+        assert_eq!(Backend::parse(""), Ok(Backend::Plugins));
+        assert_eq!(Backend::parse("plugins"), Ok(Backend::Plugins));
+        assert_eq!(Backend::parse("armada"), Ok(Backend::Armada));
+        assert_eq!(
+            Backend::parse("Armada"),
+            Err("containerNetwork \"Armada\": neither plugins nor armada".into())
+        );
+    }
+
+    #[test]
+    fn cached_address_with_its_prefix() {
+        let r = |a: &str| CniResult {
+            ips: vec![IpConfig {
+                address: a.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            first_prefix(&r("10.121.0.2/24")),
+            Some((Ipv4Addr::new(10, 121, 0, 2), 24))
+        );
+        for bad in ["10.121.0.2", "10.121.0.2/33", "fd00::2/64", "x/24"] {
+            assert_eq!(first_prefix(&r(bad)), None, "{bad}");
+        }
+        assert_eq!(first_prefix(&CniResult::default()), None);
+    }
 
     #[test]
     fn bridges_of_subnets() {

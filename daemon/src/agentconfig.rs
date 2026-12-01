@@ -48,10 +48,14 @@ pub struct AgentConfig {
     pub mesh_cidr: String,
     pub behind_nat: bool,
     pub mtu: i64,
+    /// Who does the container network's work (ADR 0058): "" or
+    /// `plugins` for the runtime pack's CNI plugins, `armada` for
+    /// armada-node's code.
+    pub container_network: String,
 }
 
 /// The fields by their JSON keys, in the order they are written.
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "nodeId",
     "privateIp",
     "servers",
@@ -63,6 +67,7 @@ const KEYS: [&str; 11] = [
     "meshCidr",
     "behindNat",
     "mtu",
+    "containerNetwork",
 ];
 
 impl AgentConfig {
@@ -104,6 +109,12 @@ impl AgentConfig {
         }
         if self.mtu != 0 {
             fields.push(format!("  \"mtu\": {}", self.mtu));
+        }
+        if !self.container_network.is_empty() {
+            fields.push(format!(
+                "  \"containerNetwork\": {}",
+                json_string(&self.container_network)
+            ));
         }
         format!("{{\n{}\n}}\n", fields.join(",\n")).into_bytes()
     }
@@ -183,6 +194,7 @@ impl AgentConfig {
                         "endpoint" => c.endpoint = s,
                         "clusterCidr" => c.cluster_cidr = s,
                         "meshCidr" => c.mesh_cidr = s,
+                        "containerNetwork" => c.container_network = s,
                         _ => {}
                     }
                 }
@@ -303,6 +315,18 @@ mod tests {
             "{\n  \"nodeId\": \"n1\",\n  \"privateIp\": \"10.0.0.5\",\n  \"servers\": [\n    \"10.0.0.2:7443\"\n  ],\n  \"runtime\": \"supervisor\",\n  \"behindNat\": true,\n  \"mtu\": 1492\n}\n"
         );
         assert_eq!(AgentConfig::decode(&b).unwrap(), c);
+        // The container network's backend (ADR 0058) is kept across a
+        // rewrite, and written last.
+        let armada = AgentConfig {
+            container_network: "armada".into(),
+            ..c.clone()
+        };
+        let text = String::from_utf8(armada.encode()).unwrap();
+        assert!(
+            text.ends_with("  \"mtu\": 1492,\n  \"containerNetwork\": \"armada\"\n}\n"),
+            "{text}"
+        );
+        assert_eq!(AgentConfig::decode(text.as_bytes()).unwrap(), armada);
         let folded = AgentConfig::decode(br#"{"NODEID": "x", "unknown": 1}"#).unwrap();
         assert_eq!(folded.node_id, "x");
         assert_eq!(

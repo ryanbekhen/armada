@@ -11,15 +11,21 @@
 //! /run/armada (scripts/cni-record.sh). ARMADA_CNI_RECORD_CASE names the
 //! case, ARMADA_CNI_RECORD_OUT the file to write, ARMADA_CNI_PLUGINS the
 //! directory holding the pinned plugins.
+//!
+//! ARMADA_CNI_RECORD_BACKEND runs the same case through armada-node's chain
+//! instead (ADR 0058, step 4; `CNI_CHECK=... sh scripts/cni-record.sh`
+//! compares what it writes with the recordings): `armada` for every step,
+//! `plugins-then-armada` for containers the plugins attach and armada-node
+//! releases, `armada-then-plugins` for the reverse.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use armada_node::net::cni::snapshot::{self, FileState, Normalizer, NsState};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use super::cni::{Network, PortMapping, Prefix4};
+use super::cni::{Backend, Network, PortMapping, Prefix4};
 use super::host::{Host, LinuxHost};
 use crate::log::Logger;
 
@@ -27,7 +33,7 @@ const RUN: &str = "/run/armada";
 /// The node's private address in the cases: host ports bind to it.
 const PRIVATE_IP: &str = "10.99.0.1";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Step {
     action: String,
     /// The address given, "ok", or the error's text.
@@ -39,7 +45,7 @@ struct Step {
     cache: BTreeMap<String, FileState>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 struct Recording {
     case: String,
     subnet: String,
@@ -157,8 +163,26 @@ fn same_netns_as_init() -> bool {
     a.is_none() || a == b
 }
 
+/// Who attaches and who releases.
+#[derive(Clone, Copy)]
+struct Backends {
+    setup: Backend,
+    teardown: Backend,
+}
+
+fn backends(name: &str) -> Backends {
+    let (setup, teardown) = match name {
+        "" | "plugins" => (Backend::Plugins, Backend::Plugins),
+        "armada" => (Backend::Armada, Backend::Armada),
+        "plugins-then-armada" => (Backend::Plugins, Backend::Armada),
+        "armada-then-plugins" => (Backend::Armada, Backend::Plugins),
+        other => panic!("ARMADA_CNI_RECORD_BACKEND {other:?}"),
+    };
+    Backends { setup, teardown }
+}
+
 /// Runs name and returns its recording, normalized.
-async fn record(name: &str, plugins: PathBuf) -> String {
+async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
     let (subnet, mtu, acts) = case(name);
     let host = Arc::new(LinuxHost);
     let cni_dir = Path::new(RUN).join("cni");
@@ -186,6 +210,7 @@ async fn record(name: &str, plugins: PathBuf) -> String {
     for act in acts {
         let (action, result) = match act {
             Act::Setup(id, pm) => {
+                net.set_backend(by.setup);
                 let action = match &pm {
                     Some(p) => format!(
                         "setup {id} port {}:{}->{}",
@@ -204,6 +229,7 @@ async fn record(name: &str, plugins: PathBuf) -> String {
                 (action, r)
             }
             Act::SetupAt(id) => {
+                net.set_backend(by.setup);
                 let p = netns_dir.join(format!("sandbox-{id}"));
                 std::fs::create_dir_all(&netns_dir).unwrap();
                 host.new_pinned_netns(&p).unwrap();
@@ -216,6 +242,7 @@ async fn record(name: &str, plugins: PathBuf) -> String {
                 (format!("setup-at {id}"), r)
             }
             Act::Teardown(id) => {
+                net.set_backend(by.teardown);
                 let ns = paths.get(id).cloned().unwrap_or_default();
                 let pm = (id == "p").then(port).flatten();
                 let r = match net.teardown(id, &ns, pm.as_ref()).await {
@@ -301,8 +328,80 @@ async fn record_cni_plugins() {
                 .success()
         );
     }
-    let text = record(&name, plugins).await;
-    std::fs::write(&out, text).unwrap();
+    let by = backends(&std::env::var("ARMADA_CNI_RECORD_BACKEND").unwrap_or_default());
+    let text = record(&name, plugins, by).await;
+    std::fs::write(&out, &text).unwrap();
+    // A run through armada-node: compared with the plugins' recording.
+    if let Some(want) = std::env::var("ARMADA_CNI_RECORD_WANT")
+        .ok()
+        .filter(|w| !w.is_empty())
+    {
+        let want = std::fs::read_to_string(&want).unwrap();
+        if let Err(e) = compare(&text, &want, by) {
+            panic!("{name}: {e}");
+        }
+    }
+}
+
+/// got, a run with by, against want, the plugins' recording of the same
+/// case, step by step, allowing for what differs on purpose or by timing.
+fn compare(got: &str, want: &str, by: Backends) -> Result<(), String> {
+    let got: Recording = serde_json::from_str(got).map_err(|e| e.to_string())?;
+    let mut want: Recording = serde_json::from_str(want).map_err(|e| e.to_string())?;
+    if (&got.case, &got.subnet, got.mtu) != (&want.case, &want.subnet, want.mtu)
+        || got.steps.len() != want.steps.len()
+    {
+        return Err("not the same case".into());
+    }
+    // Containers armada-node released after their namespace was gone: the
+    // plugin left their masquerade chain behind, armada-node does not.
+    let mut released: Vec<String> = Vec::new();
+    for (i, (g, w)) in got.steps.iter().zip(want.steps.iter_mut()).enumerate() {
+        let words: Vec<&str> = w.action.split(' ').collect();
+        let (verb, id) = (words[0], words.get(1).copied().unwrap_or(""));
+        match verb {
+            "setup" | "setup-at" => released.retain(|r| r != id),
+            "teardown" if by.teardown == Backend::Armada => released.push(id.to_string()),
+            _ => {}
+        }
+        for r in &released {
+            let chain = armada_node::net::cni::bridge::chain_name("armada", r);
+            w.host.iptables.retain(|l| !l.contains(&chain));
+        }
+        let mut g = Step {
+            action: g.action.clone(),
+            result: g.result.clone(),
+            host: g.host.clone(),
+            containers: g.containers.clone(),
+            ipam: g.ipam.clone(),
+            cache: g.cache.clone(),
+        };
+        if verb == "drop-netns" {
+            // The kernel tears a namespace down in the background: whether
+            // the container's veth is still listed is timing.
+            let v = format!("veth-{id}");
+            for ns in [&mut g.host, &mut w.host] {
+                ns.links.retain(|l| l.name != v);
+                ns.addrs.retain(|a| !a.starts_with(&format!("{v} ")));
+                ns.sysctls.retain(|k, _| !k.contains(&format!("/{v}/")));
+            }
+        }
+        if g != *w {
+            let field = if g.result != w.result {
+                format!("result {:?}, recorded {:?}", g.result, w.result)
+            } else if g.host != w.host {
+                format!("host\n{:#?}\nrecorded\n{:#?}", g.host, w.host)
+            } else if g.containers != w.containers {
+                "containers".into()
+            } else if g.ipam != w.ipam {
+                "ipam files".into()
+            } else {
+                "cache files".into()
+            };
+            return Err(format!("step {i} ({}): {field}", w.action));
+        }
+    }
+    Ok(())
 }
 
 #[test]
