@@ -478,6 +478,8 @@ impl Lab {
         );
         let host = Arc::new(FakeHost::new(rootfs));
         let mut cfg = Config::new(root.join("data"), root.join("run"), Logger::discard());
+        // The stand-in plugins: what the agent gives the CNI plugins.
+        cfg.network_backend = cni::Backend::Plugins;
         cfg.host = host.clone();
         cfg.systemd_run = root.join("systemd-run").display().to_string();
         script(

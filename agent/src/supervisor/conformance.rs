@@ -7,8 +7,8 @@
 //! ARMADA_DATA_DIR and ARMADA_RUN_DIR name the node's directories
 //! (/var/lib/armada and /run/armada), ARMADA_SUBNET its container subnet
 //! (the default bridge's when unset), ARMADA_CONTAINER_NETWORK who does the
-//! container network's work (agent.json's `containerNetwork`: `plugins`
-//! when unset, or `armada`, ADR 0058), ARMADA_CONFORMANCE_IMAGE an image
+//! container network's work (agent.json's `containerNetwork`: armada-node
+//! when unset, or `plugins`, ADR 0058), ARMADA_CONFORMANCE_IMAGE an image
 //! with sh, sleep, true, and false (busybox when unset).
 
 use std::collections::BTreeMap;

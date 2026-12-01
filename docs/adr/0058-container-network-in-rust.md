@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 to 3 done, step 4 behind a setting)
+- Status: Accepted (steps 1 to 4 done)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -151,7 +151,10 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    armada-node removes. With the setting, the conformance suite passed on
    a lab VM with the plugins moved out of the pack, and the whole
    end-to-end test on four lab VMs (`E2E_CONTAINER_NETWORK=armada`,
-   switched once the cluster was up). Next the default changes.
+   switched once the cluster was up). Then armada-node became the
+   default: `containerNetwork` empty or `armada` runs it, `plugins` runs
+   the plugins, deprecated (the agent logs a warning and doctor's
+   `container-net` check warns, `docs/compatibility.md`).
 5. The end-to-end test on real machines and the upgrade under load; then
    the plugins leave `pack/lock.json`, `THIRD_PARTY_NOTICES.md`, and the
    release archives' licenses.

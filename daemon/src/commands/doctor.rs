@@ -278,6 +278,9 @@ async fn run_doctor(env: &Env) -> Vec<Check> {
     if let Some(c) = check_runtime_pack(env) {
         out.push(c);
     }
+    if let Some(c) = check_container_network(&env.ac) {
+        out.push(c);
+    }
     if let Some(c) = check_server_env() {
         out.push(c);
     }
@@ -1202,6 +1205,20 @@ fn check_runtime_pack(env: &Env) -> Option<Check> {
     })
 }
 
+/// A node still set to run its container network through the CNI plugins
+/// (ADR 0058), which are deprecated; nothing to say otherwise.
+fn check_container_network(ac: &AgentConfig) -> Option<Check> {
+    (ac.container_network == "plugins").then(|| {
+        check(
+            "container-net",
+            WARN,
+            format!(
+                "{FILE_AGENT} sets \"containerNetwork\": \"plugins\": the CNI plugins are deprecated and leave the runtime pack; remove the line and restart armada-agent to run the container network in armada-node"
+            ),
+        )
+    })
+}
+
 /// The cluster settings a server.env still sets.
 fn cluster_flags_in(env: &str) -> Vec<String> {
     CLUSTER_FLAGS
@@ -1270,6 +1287,18 @@ fn check_release(env: &Env) -> Option<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deprecated_container_network() {
+        let mut ac = AgentConfig::default();
+        assert!(check_container_network(&ac).is_none());
+        ac.container_network = "armada".into();
+        assert!(check_container_network(&ac).is_none());
+        ac.container_network = "plugins".into();
+        let c = check_container_network(&ac).unwrap();
+        assert_eq!((c.name.as_str(), c.status), ("container-net", WARN));
+        assert!(c.detail.contains("remove the line"), "{}", c.detail);
+    }
 
     #[test]
     fn bridges_must_be_private() {

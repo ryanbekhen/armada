@@ -139,7 +139,16 @@ When something stable has to go:
 A security fix may break something sooner, when keeping it would leave
 clusters exposed; its release notes say so and why.
 
-Deprecated: nothing at the moment.
+Deprecated:
+
+- **The CNI plugins in the runtime pack**
+  ([ADR 0058](adr/0058-container-network-in-rust.md)): armada-node runs
+  every node's container network itself. `agent.json`'s
+  `"containerNetwork": "plugins"` runs a node through the plugins
+  meanwhile; the agent logs a warning and `armadad doctor` warns
+  (`container-net`) on such a node. The plugins and that value leave in a
+  later release; remove the line before then
+  ([operations guide](operations.md#the-container-network)).
 
 Removed:
 
