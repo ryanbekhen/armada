@@ -148,8 +148,10 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    plugins-then-armada sh scripts/cni-record.sh`); each must give the
    plugins' recording at every step, cache files included, but for the
    masquerade chain of a container whose namespace was gone, which
-   armada-node removes. The default changes once the conformance suite
-   and the end-to-end test pass with it on a lab node.
+   armada-node removes. With the setting, the conformance suite passed on
+   a lab VM with the plugins moved out of the pack, and the whole
+   end-to-end test on four lab VMs (`E2E_CONTAINER_NETWORK=armada`,
+   switched once the cluster was up). Next the default changes.
 5. The end-to-end test on real machines and the upgrade under load; then
    the plugins leave `pack/lock.json`, `THIRD_PARTY_NOTICES.md`, and the
    release archives' licenses.

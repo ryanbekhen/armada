@@ -58,6 +58,10 @@ E2E_SUDO=${E2E_SUDO:-}                  # "sudo" when SSH-TARGET is not root
 E2E_REBOOT=${E2E_REBOOT:-1}             # 0 skips rebooting every machine at once
 E2E_BRIDGE_GW=${E2E_BRIDGE_GW:-} # armada0 address; read from each node if empty
 E2E_SERVER_FLAGS=${E2E_SERVER_FLAGS:-}
+# agent.json's containerNetwork on every machine once the cluster is up
+# (ADR 0058): armada runs the container network in armada-node instead of
+# the CNI plugins; empty leaves the default.
+E2E_CONTAINER_NETWORK=${E2E_CONTAINER_NETWORK:-}
 case $E2E_ACME_CA in
 letsencrypt | *acme-v02.api.letsencrypt.org*)
 	echo "e2e: never test against the Let's Encrypt production endpoint" >&2
@@ -270,7 +274,7 @@ join() {
 	printf '%s\n' "$_tok" | on "$1" 'umask 077; cat > /run/armada/e2e.token'
 	_tok=
 	if [ "$2" = server ]; then
-		_args="--name $(host "$1" 1)" _unit=$SERVER_UNITS
+		_args="--name $(host "$1" 1)" _unit="armada-kv armada-server"
 	else
 		_args="--node-name $(host "$1" 1)" _unit=armada-agent
 	fi
@@ -395,6 +399,23 @@ while [ "$i" -le "$N" ]; do
 	fi
 	i=$((i + 1))
 done
+if [ -n "$E2E_CONTAINER_NETWORK" ]; then
+	# The system containers the plugins attached stay up and are released
+	# by the new backend later; everything started from here on is attached
+	# by it.
+	log "every machine's container network: $E2E_CONTAINER_NETWORK"
+	i=1
+	while [ "$i" -le "$N" ]; do
+		on "$i" "f=/var/lib/armada/agent.json && jq --arg v $(q "$E2E_CONTAINER_NETWORK") '.containerNetwork = \$v' \$f > \$f.new &&
+			chmod 600 \$f.new && mv \$f.new \$f && systemctl restart armada-agent"
+		if [ "$E2E_CONTAINER_NETWORK" = armada ]; then
+			in_process() { on "$1" "journalctl -u armada-agent --no-pager | grep -q 'the container network runs in armada-node'"; }
+			wait_for 60 "$(host "$i" 1) runs its container network in armada-node" in_process "$i"
+		fi
+		i=$((i + 1))
+	done
+	wait_for 180 "all $N nodes ready" nodes_ready
+fi
 NET_AGENT_SINCE=$(on 1 'date "+%Y-%m-%d %H:%M:%S"')
 
 # crun_only N: every container record on machine N names crun, the only
