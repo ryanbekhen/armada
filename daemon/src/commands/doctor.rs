@@ -223,6 +223,8 @@ fn open_driver(
     );
     cfg.subnet = ac.container_subnet.clone();
     cfg.mtu = mtu as u32;
+    cfg.network_backend = supervisor::cni::Backend::parse(&ac.container_network)
+        .map_err(|e| format!("{FILE_AGENT}: {e}"))?;
     Supervisor::new(cfg).map(Some)
 }
 

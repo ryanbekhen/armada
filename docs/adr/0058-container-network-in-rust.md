@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 to 3 done)
+- Status: Accepted (steps 1 to 3 done, step 4 behind a setting)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -135,7 +135,21 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    the agent's order and compares the whole NAT table and every sysctl.
 4. The agent calls `armada-node`'s code instead of executing the chain,
    behind a setting, then by default; mixed tests: attached by the
-   plugins, released by the new code, and the reverse.
+   plugins, released by the new code, and the reverse. The setting is
+   done: with agent.json's `containerNetwork` set to `armada` (default
+   `plugins`), `cni::Network` runs `chain.rs` in process: libcni's order
+   (ADD bridge, portmap, firewall, loopback; DEL the reverse), its
+   container ID check, and its `plugin type="..." failed (add|delete)`
+   texts, writing and reading the same cache file, whose address DEL
+   passes to the firewall and the bridge. The mixed tests run the
+   recorder's cases through the agent's `cni::Network` with armada-node
+   doing every step, attaching what the plugins release, and releasing
+   what the plugins attach (`CNI_CHECK=armada|armada-then-plugins|
+   plugins-then-armada sh scripts/cni-record.sh`); each must give the
+   plugins' recording at every step, cache files included, but for the
+   masquerade chain of a container whose namespace was gone, which
+   armada-node removes. The default changes once the conformance suite
+   and the end-to-end test pass with it on a lab node.
 5. The end-to-end test on real machines and the upgrade under load; then
    the plugins leave `pack/lock.json`, `THIRD_PARTY_NOTICES.md`, and the
    release archives' licenses.
