@@ -7,7 +7,8 @@
 //! and every file of the IPAM directory (path, mode, content) compared with
 //! the recording after each step. No root needed.
 //!
-//! loopback, and bridge + firewall + loopback + host-local per recording:
+//! loopback, and bridge + portmap + firewall + loopback + host-local per
+//! recording:
 //! as root in a network namespace of its own only
 //! (`sudo unshare -n env ARMADA_NODE_NETNS_TEST=1 <test binary>`).
 //!
@@ -165,25 +166,6 @@ fn loopback_as_recorded() {
     drop(end);
 }
 
-/// The `*nat` table of saved rules, the portmap plugin's lines left out
-/// (its own replay compares them).
-fn without_portmap(lines: &[String]) -> Vec<String> {
-    lines
-        .iter()
-        .filter(|l| !l.contains("HOSTPORT") && !l.contains("CNI-DN-"))
-        .cloned()
-        .collect()
-}
-
-/// What the bridge and firewall plugins leave in a namespace: everything
-/// the snapshot holds but the portmap plugin's NAT rules and
-/// route_localnet.
-fn chain_part(mut ns: snapshot::NsState) -> snapshot::NsState {
-    ns.iptables = without_portmap(&ns.iptables);
-    ns.sysctls.retain(|k, _| !k.ends_with("/route_localnet"));
-    ns
-}
-
 fn run(args: &[&str]) {
     let st = std::process::Command::new("ip")
         .args(args)
@@ -192,12 +174,13 @@ fn run(args: &[&str]) {
     assert!(st.success(), "ip {args:?}");
 }
 
-/// One recording replayed through bridge, firewall, loopback, and host-local in
+/// One recording replayed through bridge, portmap, firewall, loopback, and
+/// host-local in
 /// the calling thread's own network namespace, as the agent drives the
 /// plugins (an ADD that fails is followed by a DEL).
-fn replay_bridge(name: &str, rec: &Value) {
+fn replay_chain(name: &str, rec: &Value) {
     use armada_node::net::cni::bridge::{self, Conf};
-    use armada_node::net::cni::firewall;
+    use armada_node::net::cni::{firewall, portmap};
     let subnet = rec["subnet"].as_str().unwrap();
     let range = range_of(subnet);
     let conf = Conf {
@@ -226,6 +209,9 @@ fn replay_bridge(name: &str, rec: &Value) {
     }
     let mut live: BTreeMap<String, (String, std::sync::mpsc::Sender<()>)> = BTreeMap::new();
     let mut cached: BTreeMap<String, (Ipv4Addr, u8)> = BTreeMap::new();
+    // The ports each container was published with: the agent passes them
+    // again on every teardown.
+    let mut ports: BTreeMap<String, Vec<portmap::Mapping>> = BTreeMap::new();
     for (i, step) in rec["steps"].as_array().unwrap().iter().enumerate() {
         let action = step["action"].as_str().unwrap();
         let want = step["result"].as_str().unwrap();
@@ -236,7 +222,24 @@ fn replay_bridge(name: &str, rec: &Value) {
         match verb {
             "setup" | "setup-at" => {
                 let (path, end) = new_netns();
+                // `setup ID port HOSTIP:HOSTPORT->PORT`
+                let maps: Vec<portmap::Mapping> = match words.get(2..) {
+                    Some(["port", spec]) => {
+                        let (host, to) = spec.split_once("->").unwrap();
+                        let (ip, hp) = host.rsplit_once(':').unwrap();
+                        vec![portmap::Mapping {
+                            host_ip: ip.into(),
+                            host_port: hp.parse().unwrap(),
+                            container_port: to.parse().unwrap(),
+                        }]
+                    }
+                    _ => vec![],
+                };
+                ports.insert(id.to_string(), maps.clone());
                 match bridge::add(&conf, &store, id, "eth0", &path)
+                    .and_then(|a| {
+                        portmap::add("armada", id, a.address, a.prefix, &maps).map(|()| a)
+                    })
                     .and_then(|a| firewall::add(&[a.address]).map(|()| a))
                     .and_then(|a| loopback::add(&path).map(|()| a))
                 {
@@ -272,6 +275,7 @@ fn replay_bridge(name: &str, rec: &Value) {
                         let _ = loopback::del(&path);
                         // No result was cached: the firewall has nothing to release.
                         firewall::del(&[]).unwrap();
+                        portmap::del("armada", id, &maps).unwrap();
                         bridge::del(&conf, &store, id, "eth0", &path, None).unwrap();
                         drop(end);
                     }
@@ -291,6 +295,8 @@ fn replay_bridge(name: &str, rec: &Value) {
                 let cache = cached.remove(id);
                 let addrs: Vec<Ipv4Addr> = cache.map(|c| c.0).into_iter().collect();
                 firewall::del(&addrs).unwrap();
+                let maps = ports.get(id).cloned().unwrap_or_default();
+                portmap::del("armada", id, &maps).unwrap();
                 bridge::del(&conf, &store, id, "eth0", &path, cache).unwrap();
                 assert_eq!(want, "ok", "{at}");
                 live.remove(id);
@@ -309,9 +315,9 @@ fn replay_bridge(name: &str, rec: &Value) {
             other => panic!("{at}: unknown action {other}"),
         }
 
-        let host = chain_part(norm.ns(&snapshot::read_ns("").unwrap()));
+        let host = norm.ns(&snapshot::read_ns("").unwrap());
         let mut want_host: snapshot::NsState =
-            chain_part(serde_json::from_value(step["host"].clone()).unwrap());
+            serde_json::from_value(step["host"].clone()).unwrap();
         if verb == "teardown" {
             // The one change on purpose: a released container's masquerade
             // chain is gone even when its namespace was.
@@ -345,7 +351,7 @@ fn replay_bridge(name: &str, rec: &Value) {
 }
 
 #[test]
-fn bridge_and_firewall_as_recorded() {
+fn the_chain_as_recorded() {
     // SAFETY: geteuid has no failure.
     if std::env::var_os("ARMADA_NODE_NETNS_TEST").is_none() || unsafe { libc::geteuid() } != 0 {
         eprintln!("skipped: needs root in a network namespace (ARMADA_NODE_NETNS_TEST=1)");
@@ -358,10 +364,10 @@ fn bridge_and_firewall_as_recorded() {
         std::thread::spawn(move || {
             // SAFETY: unshare on this thread alone.
             assert_eq!(unsafe { libc::unshare(libc::CLONE_NEWNET) }, 0);
-            replay_bridge(&name, &rec);
+            replay_chain(&name, &rec);
         })
         .join()
-        .unwrap_or_else(|_| panic!("bridge and firewall replay failed"));
+        .unwrap_or_else(|_| panic!("the chain's replay failed"));
     }
 }
 

@@ -68,3 +68,42 @@ pub(super) fn delete_rule(table: &str, chain: &str, rule: &[&str]) -> Result<(),
         .map(|_| ())
         .map_err(|e| ipt_err(table, &del, e))
 }
+
+/// utils.EnsureChain: a chain created meanwhile (exit status 1) is fine.
+pub(super) fn ensure_chain(table: &str, chain: &str) -> Result<(), String> {
+    let have =
+        chains(table).map_err(|e| format!("failed to check iptables chain existence: {e}"))?;
+    if have.iter().any(|c| c == chain) {
+        return Ok(());
+    }
+    match ipt(table, &["-N", chain]) {
+        Ok(_) | Err((1, _)) => Ok(()),
+        Err(e) => Err(ipt_err(table, &["-N", chain], e)),
+    }
+}
+
+/// utils.InsertUnique: the rule, unless it is there already, appended or
+/// (prepend) first.
+pub(super) fn insert_unique(
+    table: &str,
+    chain: &str,
+    prepend: bool,
+    rule: &[&str],
+) -> Result<(), String> {
+    let mut check = vec!["-C", chain];
+    check.extend(rule);
+    match ipt(table, &check) {
+        Ok(_) => return Ok(()),
+        Err((1, _)) => {}
+        Err(e) => return Err(ipt_err(table, &check, e)),
+    }
+    let mut add = if prepend {
+        vec!["-I", chain, "1"]
+    } else {
+        vec!["-A", chain]
+    };
+    add.extend(rule);
+    ipt(table, &add)
+        .map(|_| ())
+        .map_err(|e| ipt_err(table, &add, e))
+}

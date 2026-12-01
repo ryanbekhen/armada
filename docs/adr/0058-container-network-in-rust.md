@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 and 2 done, step 3 under way)
+- Status: Accepted (steps 1 to 3 done)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -100,8 +100,8 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    characters) with the plugin's iptables commands; `node/tests/cni.rs`
    replays every recording through bridge, loopback, and host-local as
    root, each case in a network namespace of its own, and compares the
-   host's and every container's namespace (the filter table and portmap's
-   rules left to their own steps) and the cached result after each step.
+   host's and every container's namespace and the cached result after
+   each step.
    One difference from the plugin, on purpose: when a container's
    namespace is gone before its release, the plugin releases the address
    but leaves the masquerade chain behind for good; `bridge::del` removes
@@ -120,7 +120,19 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    filter table too; `firewalld_like_the_plugin` runs the pinned plugin and
    the new code through the same steps against firewalld on a lab
    machine, comparing the zone's sources, the filter table, and the error
-   texts.
+   texts. `portmap` done: `portmap.rs` ensures `CNI-HOSTPORT-SETMARK`
+   (marking with bit 13), `CNI-HOSTPORT-MASQ` (jumped to first from
+   POSTROUTING, masquerading what is marked), and `CNI-HOSTPORT-DNAT`
+   (jumped to from PREROUTING and OUTPUT for local destinations), then the
+   container's `CNI-DN-<hash>` chain (the hairpin and localhost marks and
+   the DNAT to the container, its host ports 15 to an entry rule), and sets
+   `route_localnet` on the interface the container is reached through.
+   DEL finds the jumps to the container's chain by listing
+   `CNI-HOSTPORT-DNAT`, as the plugin does, and removes them and the
+   chain; the shared chains stay. The plugin's UDP conntrack cleanup and
+   its ip6tables side are left out: the agent publishes TCP on IPv4 only.
+   The replay runs bridge, portmap, firewall, loopback, and host-local in
+   the agent's order and compares the whole NAT table and every sysctl.
 4. The agent calls `armada-node`'s code instead of executing the chain,
    behind a setting, then by default; mixed tests: attached by the
    plugins, released by the new code, and the reverse.

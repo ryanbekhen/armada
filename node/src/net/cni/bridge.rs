@@ -521,9 +521,15 @@ fn ensure_gateway(h: &mut Handle, conf: &Conf, br: i32) -> Result<(), String> {
 /// The masquerade chain's name: `CNI-` and the hex SHA-512 of network and
 /// container ID, 28 characters (utils.FormatChainName).
 pub fn chain_name(network: &str, id: &str) -> String {
+    hashed_name("CNI-", network, id)
+}
+
+/// prefix and the hex SHA-512 of network and container ID, 28 characters
+/// (utils.MustFormatChainNameWithPrefix).
+pub(super) fn hashed_name(prefix: &str, network: &str, id: &str) -> String {
     let d = ring::digest::digest(&ring::digest::SHA512, format!("{network}{id}").as_bytes());
     let hex: String = d.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    format!("CNI-{hex}")[..28].to_string()
+    format!("{prefix}{hex}")[..28].to_string()
 }
 
 /// The rules' comment (utils.FormatComment, Go's %q).

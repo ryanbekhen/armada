@@ -19,7 +19,7 @@
 use std::net::Ipv4Addr;
 
 use super::dbus;
-use super::ipt::{append_unique, chains, delete_rule, ipt, ipt_err};
+use super::ipt::{append_unique, delete_rule, ensure_chain, insert_unique};
 
 pub const ZONE: &str = "trusted";
 const FORWARD_CHAIN: &str = "CNI-FORWARD";
@@ -130,43 +130,16 @@ fn strs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
 }
 
-/// utils.EnsureChain: a chain created meanwhile (exit status 1) is fine.
-fn ensure_chain(chain: &str) -> Result<(), String> {
-    let have =
-        chains("filter").map_err(|e| format!("failed to check iptables chain existence: {e}"))?;
-    if have.iter().any(|c| c == chain) {
-        return Ok(());
-    }
-    match ipt("filter", &["-N", chain]) {
-        Ok(_) | Err((1, _)) => Ok(()),
-        Err(e) => Err(ipt_err("filter", &["-N", chain], e)),
-    }
-}
-
-/// The rule first in chain unless it is there already.
-fn ensure_first(chain: &str, rule: &[&str]) -> Result<(), String> {
-    let mut check = vec!["-C", chain];
-    check.extend(rule);
-    match ipt("filter", &check) {
-        Ok(_) => return Ok(()),
-        Err((1, _)) => {}
-        Err(e) => return Err(ipt_err("filter", &check, e)),
-    }
-    let mut ins = vec!["-I", chain, "1"];
-    ins.extend(rule);
-    ipt("filter", &ins)
-        .map(|_| ())
-        .map_err(|e| ipt_err("filter", &ins, e))
-}
-
 fn add_iptables(addrs: &[Ipv4Addr]) -> Result<(), String> {
     if addrs.is_empty() {
         return Ok(());
     }
-    ensure_chain(FORWARD_CHAIN)?;
-    ensure_chain(ADMIN_CHAIN)?;
-    ensure_first(
+    ensure_chain("filter", FORWARD_CHAIN)?;
+    ensure_chain("filter", ADMIN_CHAIN)?;
+    insert_unique(
+        "filter",
         "FORWARD",
+        true,
         &[
             "-m",
             "comment",
@@ -176,8 +149,10 @@ fn add_iptables(addrs: &[Ipv4Addr]) -> Result<(), String> {
             FORWARD_CHAIN,
         ],
     )?;
-    ensure_first(
+    insert_unique(
+        "filter",
         FORWARD_CHAIN,
+        true,
         &[
             "-m",
             "comment",
