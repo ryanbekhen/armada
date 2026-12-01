@@ -296,6 +296,16 @@ What it checks:
    `armada-etcd.service` (ADR 0057); `armadad backup` takes
    `kv.snapshot`; and `armadad doctor` passes. The keyspace comparison
    leaves out the `meta/state-move*` records a move on `E2E_FROM` left.
+3. The container network (ADR 0058): on every machine the addresses
+   host-local holds (`/run/armada/cni/ipam/armada`), the masquerade rule
+   in `POSTROUTING` and the `CNI-FORWARD` rule of each, and the veths on
+   `armada0` agree on `E2E_FROM`, after the upgrade, and after rollouts.
+   After the upgrade every agent logs that it runs the container network
+   in armada-node. Then, under the same load, `armada app restart --wait`
+   of the public app, the internal HTTP app, and the TCP echo server (every
+   request answered), then of the prober and the volume's app (the file
+   kept), so armada-node releases every container an older release's CNI
+   plugins attached.
 
 A server still on etcd is refused by the release after v0.1.0-beta.4
 (`armadad server`, `armadad kv`, doctor, the installer): to see it, build

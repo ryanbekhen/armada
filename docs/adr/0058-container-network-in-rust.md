@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 to 4 done)
+- Status: Accepted (steps 1 to 4 done; step 5's upgrade passed)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -157,7 +157,14 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    `container-net` check warns, `docs/compatibility.md`).
 5. The end-to-end test on real machines and the upgrade under load; then
    the plugins leave `pack/lock.json`, `THIRD_PARTY_NOTICES.md`, and the
-   release archives' licenses.
+   release archives' licenses. The upgrade passed on five lab VMs: a
+   cluster built on v0.1.0-beta.7, its containers attached by the plugins,
+   upgraded machine by machine under load, then every app rolled out
+   under load, so armada-node released what the plugins attached; on
+   every machine host-local's addresses, their rules, and the bridge's
+   veths agreed throughout (`test/e2e/upgrade.sh`). The plugins leave in
+   the release after the first one that warns about them
+   (`docs/compatibility.md`).
 
 Releases in between carry both, so a node can go back to the plugins
 until the release that drops them.
