@@ -48,9 +48,9 @@ pub struct AgentConfig {
     pub mesh_cidr: String,
     pub behind_nat: bool,
     pub mtu: i64,
-    /// Who does the container network's work (ADR 0058): "" or
-    /// `plugins` for the runtime pack's CNI plugins, `armada` for
-    /// armada-node's code.
+    /// Who does the container network's work (ADR 0058): "" or `armada`
+    /// for armada-node's code, `plugins` (deprecated) for the runtime
+    /// pack's CNI plugins.
     pub container_network: String,
 }
 

@@ -182,6 +182,7 @@ async fn containers_as_recorded() {
     }
     serve_shims(&dir.join("run/shim"), want["shims"].as_object().unwrap());
     let mut cfg = Config::new(dir.join("data"), dir.join("run"), Logger::discard());
+    cfg.network_backend = cni::Backend::Plugins;
     cfg.host = Arc::new(FakeHost::new(dir.join("rootfs")));
     let rt = Supervisor::new(cfg).unwrap();
 

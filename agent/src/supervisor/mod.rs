@@ -123,7 +123,7 @@ impl Config {
             run_dir,
             subnet: String::new(),
             mtu: 0,
-            network_backend: cni::Backend::Plugins,
+            network_backend: cni::Backend::Armada,
             bin_dir: None,
             systemd_run: String::new(),
             systemctl: String::new(),

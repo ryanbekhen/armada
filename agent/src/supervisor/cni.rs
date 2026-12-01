@@ -3,10 +3,10 @@
 //! portmap, firewall, loopback), run as libcni v1.3 runs them. The
 //! plugins' input, environment, and cache files are what libcni makes, so
 //! a container attached by an earlier release is released from its cache
-//! like any other. With agent.json's `containerNetwork` set to `armada`
-//! (ADR 0058, step 4), armada-node's code does the chain's work in process
-//! instead ([`Backend::Armada`]), with the same cache files, so either
-//! releases what the other attached.
+//! like any other. By default armada-node's code does the chain's work in
+//! process instead ([`Backend::Armada`], ADR 0058), with the same cache
+//! files, so either releases what the other attached; agent.json's
+//! `containerNetwork: plugins` runs the plugins until they leave the pack.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -83,18 +83,18 @@ impl std::fmt::Display for Prefix4 {
 /// Who does the chain's work (agent.json `containerNetwork`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Backend {
-    /// The runtime pack's CNI plugins ("" or `plugins`).
-    #[default]
+    /// The runtime pack's CNI plugins (`plugins`, deprecated).
     Plugins,
-    /// armada-node's code, in process (`armada`).
+    /// armada-node's code, in process ("" or `armada`).
+    #[default]
     Armada,
 }
 
 impl Backend {
     pub fn parse(s: &str) -> Result<Backend, String> {
         match s {
-            "" | "plugins" => Ok(Backend::Plugins),
-            "armada" => Ok(Backend::Armada),
+            "plugins" => Ok(Backend::Plugins),
+            "" | "armada" => Ok(Backend::Armada),
             other => Err(format!(
                 "containerNetwork {}: neither plugins nor armada",
                 armada_pki::go_quote(other)
@@ -1027,7 +1027,7 @@ mod tests {
 
     #[test]
     fn backends_by_name() {
-        assert_eq!(Backend::parse(""), Ok(Backend::Plugins));
+        assert_eq!(Backend::parse(""), Ok(Backend::Armada));
         assert_eq!(Backend::parse("plugins"), Ok(Backend::Plugins));
         assert_eq!(Backend::parse("armada"), Ok(Backend::Armada));
         assert_eq!(

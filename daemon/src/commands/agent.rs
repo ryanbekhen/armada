@@ -519,6 +519,11 @@ async fn run_agent(
             "the container network runs in armada-node, not the CNI plugins",
             &[],
         );
+    } else {
+        log.warn(
+            "the container network runs through the CNI plugins, which are deprecated: remove containerNetwork from agent.json",
+            &[],
+        );
     }
     let rt = Arc::new(Supervisor::new(scfg)?);
     let mut dns: Option<Arc<DnsProcess>> = None;

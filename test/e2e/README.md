@@ -56,7 +56,7 @@ E2E_ACME_EMAIL=you@example.org sh test/e2e/cluster.sh hosts
 | `E2E_REBOOT` | `1` | `0` skips rebooting every machine at once |
 | `E2E_BRIDGE_GW` | read from each node | Container bridge address (each node has its own container subnet) |
 | `E2E_SERVER_FLAGS` | empty | Extra `armadad server` flags |
-| `E2E_CONTAINER_NETWORK` | empty | `agent.json` `containerNetwork` on every machine once the cluster is up: `armada` runs the container network in armada-node instead of the CNI plugins (ADR 0058) |
+| `E2E_CONTAINER_NETWORK` | empty | `agent.json` `containerNetwork` on every machine once the cluster is up: `plugins` runs the container network through the deprecated CNI plugins instead of armada-node (ADR 0058) |
 
 The script stops at the first failure and prints `armada server list`,
 `armada cluster status`, and `armada app list -A`. A full run on four small machines takes about 10 minutes
