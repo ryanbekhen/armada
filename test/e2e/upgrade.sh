@@ -27,7 +27,12 @@
 # release writes (servers/ records, events, what replica reports change),
 # every server running armada-kv with nothing of etcd's left (no etcd/,
 # etcd.moved/, or armada-etcd.service), a backup of armada-kv's state, and
-# doctor clean.
+# doctor clean. The container network moves from the CNI plugins into
+# armada-node (ADR 0058): every agent runs it in armada-node after the
+# upgrade, rollouts of every app under load release what the plugins
+# attached, and on every machine the addresses host-local holds, their
+# masquerade and firewall rules, and the bridge's veths agree before the
+# upgrade, after it, and after the rollouts.
 #
 # Releases come from GitHub, or from E2E_RELEASES: a local directory laid
 # out as the release downloads (TAG/armada_<version>_linux_<arch>.tar.gz,
@@ -561,6 +566,47 @@ check() {
 	rm -rf "$WORK/after"
 }
 
+# The container network as each machine holds it (ADR 0058): the
+# addresses host-local holds, the masquerade rule of each, the firewall's
+# rule of each, and the veths on the bridge. Whichever of the CNI plugins
+# and armada-node attached a container, the other releases it from the
+# same cache files, so after the upgrade and the rollouts below nothing
+# may be left that no container holds, and nothing a container holds
+# may be missing.
+cat >"$WORK/net-of.sh" <<'EOF'
+d=/run/armada/cni/ipam/armada
+echo "held $(ls "$d" 2>/dev/null | grep -E '^[0-9]+([.][0-9]+){3}$' | sort | tr '\n' ' ')"
+echo "masq $(iptables-save -t nat | awk '$1 == "-A" && $2 == "POSTROUTING" && $3 == "-s" && / id: / { sub("/32", "", $4); print $4 }' | sort | tr '\n' ' ')"
+echo "fw $(iptables-save -t filter | awk '$1 == "-A" && $2 == "CNI-FORWARD" && $3 == "-s" { sub("/32", "", $4); print $4 }' | sort | tr '\n' ' ')"
+echo "veths $(ip -o link show master armada0 type veth 2>/dev/null | wc -l)"
+EOF
+net_of() { on "$1" 'sh -s' <"$WORK/net-of.sh"; }
+net_agrees() { # net_agrees N: machine N's addresses, rules, and veths agree
+	_net=$(net_of "$1") || return 1
+	_held=$(printf '%s\n' "$_net" | sed -n 's/^held //p')
+	[ -n "$_held" ] || return 1
+	[ "$(printf '%s\n' "$_net" | sed -n 's/^masq //p')" = "$_held" ] || return 1
+	[ "$(printf '%s\n' "$_net" | sed -n 's/^fw //p')" = "$_held" ] || return 1
+	[ "$(printf '%s\n' "$_net" | sed -n 's/^veths //p')" = "$(echo "$_held" | wc -w | tr -d ' ')" ]
+}
+net_check() { # net_check WHEN: on every machine, else the differences
+	_i=1
+	while [ "$_i" -le "$N" ]; do
+		_w=0
+		until net_agrees "$_i"; do
+			if [ "$_w" -ge 20 ]; then
+				net_of "$_i" | sed 's/^/      /' >&2
+				fail "$1: the container network of $(host "$_i" 1) holds what no container does, or misses what one does"
+			fi
+			_w=$((_w + 1))
+			sleep 3
+		done
+		_i=$((_i + 1))
+	done
+	ok "$1: every machine's container addresses, rules, and veths agree"
+}
+net_check "on $E2E_FROM"
+
 # A cluster built on etcd moves its state to armada-kv on E2E_FROM first:
 # E2E_TO runs no etcd (ADR 0057).
 moved() { cli cluster status -o json | jq -e '.stateMove.store == "kv" and .stateMove.step == "moved"'; }
@@ -601,6 +647,31 @@ while [ "$i" -le "$N" ]; do
 	i=$((i + 1))
 done
 check "the upgrade" "$WORK/before"
+# The release runs the container network in armada-node (ADR 0058): the
+# containers the CNI plugins attached kept their network through the
+# upgrade (the load above); rollouts of every app under load now release
+# them through armada-node and attach their replacements.
+i=1
+while [ "$i" -le "$N" ]; do
+	in_process() { on "$1" "journalctl -u armada-agent --no-pager | grep -q 'the container network runs in armada-node'"; }
+	wait_for 60 "$(host "$i" 1) runs its container network in armada-node" in_process "$i"
+	i=$((i + 1))
+done
+net_check "the upgrade"
+log "roll every app out again, releasing what the CNI plugins attached"
+load_start
+internal_reset
+for _a in "$APP" "inner.$SPACE" "tcp-echo.$SPACE"; do
+	cli app restart "$_a" --wait >/dev/null || fail "restarting $_a"
+done
+load_stop "the rollouts"
+internal_check "the rollouts"
+for _a in "prober.$SPACE" "e2e-vol.$SPACE"; do
+	cli app restart "$_a" --wait >/dev/null || fail "restarting $_a"
+done
+vol_kept || fail "the rollouts: the volume lost its file"
+ok "the rollouts: every app runs new replicas, the volume kept"
+net_check "the rollouts"
 i=1
 while [ "$i" -le "$N" ]; do
 	_want="armada-agent "
