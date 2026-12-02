@@ -48,9 +48,10 @@ pub struct AgentConfig {
     pub mesh_cidr: String,
     pub behind_nat: bool,
     pub mtu: i64,
-    /// Who does the container network's work (ADR 0058): "" or `armada`
-    /// for armada-node's code, `plugins` (deprecated) for the runtime
-    /// pack's CNI plugins.
+    /// Who does the container network's work (ADR 0058): "" or `armada`,
+    /// armada-node's code; `plugins`, the CNI plugins, is left from
+    /// releases that still carried them (see
+    /// [`AgentConfig::plugins_left`]).
     pub container_network: String,
 }
 
@@ -71,6 +72,22 @@ const KEYS: [&str; 12] = [
 ];
 
 impl AgentConfig {
+    /// Whether `containerNetwork` still names the CNI plugins, which left
+    /// the runtime pack after v0.1.0-beta.8 (ADR 0058): the container
+    /// network runs in armada-node all the same, and the agent and doctor
+    /// say to remove the line. Any value but "", `armada`, and `plugins`
+    /// is refused.
+    pub fn plugins_left(&self) -> Result<bool, String> {
+        match self.container_network.as_str() {
+            "" | "armada" => Ok(false),
+            "plugins" => Ok(true),
+            other => Err(format!(
+                "{FILE_AGENT}: containerNetwork {}: only armada",
+                armada_pki::go_quote(other)
+            )),
+        }
+    }
+
     /// The JSON indented by two spaces, and a new line.
     pub fn encode(&self) -> Vec<u8> {
         let mut fields: Vec<String> = Vec::new();
@@ -327,6 +344,23 @@ mod tests {
             "{text}"
         );
         assert_eq!(AgentConfig::decode(text.as_bytes()).unwrap(), armada);
+        assert_eq!(armada.plugins_left(), Ok(false));
+        assert_eq!(c.plugins_left(), Ok(false));
+        let plugins = AgentConfig {
+            container_network: "plugins".into(),
+            ..c.clone()
+        };
+        assert_eq!(plugins.plugins_left(), Ok(true));
+        let other = AgentConfig {
+            container_network: "Armada".into(),
+            ..c.clone()
+        };
+        assert_eq!(
+            other.plugins_left(),
+            Err(format!(
+                "{FILE_AGENT}: containerNetwork \"Armada\": only armada"
+            ))
+        );
         let folded = AgentConfig::decode(br#"{"NODEID": "x", "unknown": 1}"#).unwrap();
         assert_eq!(folded.node_id, "x");
         assert_eq!(

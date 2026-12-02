@@ -217,10 +217,6 @@ fn linked_libraries_ship_their_source() {
             }
         }
     }
-    // The pure Go programs link no C library (CGO_ENABLED=0 in their
-    // build information).
-    let cni = lock.artifact("cni-plugins").expect("cni-plugins");
-    assert!(cni.linked.is_empty());
 }
 
 #[test]

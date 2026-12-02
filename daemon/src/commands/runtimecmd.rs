@@ -79,8 +79,7 @@ fn open_supervisor(
         armada_agent::log::Logger::discard(),
     );
     cfg.subnet = ac.container_subnet.clone();
-    cfg.network_backend = supervisor::cni::Backend::parse(&ac.container_network)
-        .map_err(|e| format!("{}: {e}", agentconfig::FILE_AGENT))?;
+    ac.plugins_left()?;
     Supervisor::new(cfg)
 }
 

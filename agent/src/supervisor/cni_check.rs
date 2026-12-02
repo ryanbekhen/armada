@@ -1,31 +1,25 @@
-//! Records what the pinned CNI plugin chain does (ADR 0058, step 1): each
-//! case attaches and releases containers through [`cni::Network`] exactly as
-//! the agent does, with the real plugins and the real kernel, and after every
-//! step writes what the node holds (the host's and each container's network
-//! namespace, the IPAM and cache files). The recordings are goldens under
-//! node/tests/testdata/cni; the code that replaces the plugins is compared
-//! with them.
+//! armada-node's container network chain against the recordings of the
+//! pinned CNI plugins (ADR 0058): each case attaches and releases
+//! containers through [`cni::Network`] exactly as the agent does, on the
+//! real kernel, and after every step compares what the node holds (the
+//! host's and each container's network namespace, the IPAM and cache
+//! files) with the plugins' recording under node/tests/testdata/cni. The
+//! recordings are goldens: the plugins left the runtime pack, and nothing
+//! writes them again.
 //!
 //! Never run by `cargo test`: it needs root and runs only in a network
 //! namespace and mount namespace of its own, one per case, with a tmpfs on
-//! /run/armada (scripts/cni-record.sh). ARMADA_CNI_RECORD_CASE names the
-//! case, ARMADA_CNI_RECORD_OUT the file to write, ARMADA_CNI_PLUGINS the
-//! directory holding the pinned plugins.
-//!
-//! ARMADA_CNI_RECORD_BACKEND runs the same case through armada-node's chain
-//! instead (ADR 0058, step 4; `CNI_CHECK=... sh scripts/cni-record.sh`
-//! compares what it writes with the recordings): `armada` for every step,
-//! `plugins-then-armada` for containers the plugins attach and armada-node
-//! releases, `armada-then-plugins` for the reverse.
+//! /run/armada (scripts/cni-check.sh). ARMADA_CNI_CHECK_CASE names the
+//! case, ARMADA_CNI_CHECK_WANT its recording.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use armada_node::net::cni::snapshot::{self, FileState, Normalizer, NsState};
 use serde::{Deserialize, Serialize};
 
-use super::cni::{Backend, Network, PortMapping, Prefix4};
+use super::cni::{Network, PortMapping, Prefix4};
 use super::host::{Host, LinuxHost};
 use crate::log::Logger;
 
@@ -61,7 +55,7 @@ enum Act {
     SetupAt(&'static str),
     /// Teardown of an attached (or never attached) container.
     Teardown(&'static str),
-    /// The container's namespace removed under the plugins.
+    /// The container's namespace removed under the chain.
     DropNetns(&'static str),
 }
 
@@ -163,26 +157,8 @@ fn same_netns_as_init() -> bool {
     a.is_none() || a == b
 }
 
-/// Who attaches and who releases.
-#[derive(Clone, Copy)]
-struct Backends {
-    setup: Backend,
-    teardown: Backend,
-}
-
-fn backends(name: &str) -> Backends {
-    let (setup, teardown) = match name {
-        "" | "plugins" => (Backend::Plugins, Backend::Plugins),
-        "armada" => (Backend::Armada, Backend::Armada),
-        "plugins-then-armada" => (Backend::Plugins, Backend::Armada),
-        "armada-then-plugins" => (Backend::Armada, Backend::Plugins),
-        other => panic!("ARMADA_CNI_RECORD_BACKEND {other:?}"),
-    };
-    Backends { setup, teardown }
-}
-
 /// Runs name and returns its recording, normalized.
-async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
+async fn record(name: &str) -> String {
     let (subnet, mtu, acts) = case(name);
     let host = Arc::new(LinuxHost);
     let cni_dir = Path::new(RUN).join("cni");
@@ -191,7 +167,6 @@ async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
         Prefix4::parse(subnet).unwrap(),
         mtu,
         &cni_dir,
-        plugins,
         netns_dir.clone(),
         host.clone(),
         Logger::discard(),
@@ -210,7 +185,6 @@ async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
     for act in acts {
         let (action, result) = match act {
             Act::Setup(id, pm) => {
-                net.set_backend(by.setup);
                 let action = match &pm {
                     Some(p) => format!(
                         "setup {id} port {}:{}->{}",
@@ -229,7 +203,6 @@ async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
                 (action, r)
             }
             Act::SetupAt(id) => {
-                net.set_backend(by.setup);
                 let p = netns_dir.join(format!("sandbox-{id}"));
                 std::fs::create_dir_all(&netns_dir).unwrap();
                 host.new_pinned_netns(&p).unwrap();
@@ -242,7 +215,6 @@ async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
                 (format!("setup-at {id}"), r)
             }
             Act::Teardown(id) => {
-                net.set_backend(by.teardown);
                 let ns = paths.get(id).cloned().unwrap_or_default();
                 let pm = (id == "p").then(port).flatten();
                 let r = match net.teardown(id, &ns, pm.as_ref()).await {
@@ -300,15 +272,14 @@ async fn record(name: &str, plugins: PathBuf, by: Backends) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "root in a namespace of its own: scripts/cni-record.sh"]
-async fn record_cni_plugins() {
+#[ignore = "root in a namespace of its own: scripts/cni-check.sh"]
+async fn cni_as_recorded() {
     assert!(
         !same_netns_as_init(),
-        "refusing to run in the machine's own network namespace: use scripts/cni-record.sh"
+        "refusing to run in the machine's own network namespace: use scripts/cni-check.sh"
     );
-    let name = std::env::var("ARMADA_CNI_RECORD_CASE").expect("ARMADA_CNI_RECORD_CASE");
-    let out = std::env::var("ARMADA_CNI_RECORD_OUT").expect("ARMADA_CNI_RECORD_OUT");
-    let plugins = PathBuf::from(std::env::var("ARMADA_CNI_PLUGINS").expect("ARMADA_CNI_PLUGINS"));
+    let name = std::env::var("ARMADA_CNI_CHECK_CASE").expect("ARMADA_CNI_CHECK_CASE");
+    let want = std::env::var("ARMADA_CNI_CHECK_WANT").expect("ARMADA_CNI_CHECK_WANT");
     // Host ports bind to the node's private address.
     let st = std::process::Command::new("ip")
         .args(["link", "add", "uplink0", "type", "dummy"])
@@ -328,24 +299,17 @@ async fn record_cni_plugins() {
                 .success()
         );
     }
-    let by = backends(&std::env::var("ARMADA_CNI_RECORD_BACKEND").unwrap_or_default());
-    let text = record(&name, plugins, by).await;
-    std::fs::write(&out, &text).unwrap();
-    // A run through armada-node: compared with the plugins' recording.
-    if let Some(want) = std::env::var("ARMADA_CNI_RECORD_WANT")
-        .ok()
-        .filter(|w| !w.is_empty())
-    {
-        let want = std::fs::read_to_string(&want).unwrap();
-        if let Err(e) = compare(&text, &want, by) {
-            panic!("{name}: {e}");
-        }
+    let text = record(&name).await;
+    let want = std::fs::read_to_string(&want).unwrap();
+    if let Err(e) = compare(&text, &want) {
+        panic!("{name}: {e}");
     }
 }
 
-/// got, a run with by, against want, the plugins' recording of the same
-/// case, step by step, allowing for what differs on purpose or by timing.
-fn compare(got: &str, want: &str, by: Backends) -> Result<(), String> {
+/// got, armada-node's run, against want, the plugins' recording of the
+/// same case, step by step, allowing for what differs on purpose or by
+/// timing.
+fn compare(got: &str, want: &str) -> Result<(), String> {
     let got: Recording = serde_json::from_str(got).map_err(|e| e.to_string())?;
     let mut want: Recording = serde_json::from_str(want).map_err(|e| e.to_string())?;
     if (&got.case, &got.subnet, got.mtu) != (&want.case, &want.subnet, want.mtu)
@@ -361,7 +325,7 @@ fn compare(got: &str, want: &str, by: Backends) -> Result<(), String> {
         let (verb, id) = (words[0], words.get(1).copied().unwrap_or(""));
         match verb {
             "setup" | "setup-at" => released.retain(|r| r != id),
-            "teardown" if by.teardown == Backend::Armada => released.push(id.to_string()),
+            "teardown" => released.push(id.to_string()),
             _ => {}
         }
         for r in &released {

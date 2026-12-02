@@ -985,29 +985,18 @@ sudo grep -L '"runtime":"crun"' /var/lib/armada/supervisor/containers/*/record.j
 Each container joins the node's bridge `armada0` with an address of the
 node's subnet. armada-node does that work in the agent's process
 ([ADR 0058](adr/0058-container-network-in-rust.md)); the agent's log
-says `the container network runs in armada-node, not the CNI plugins`
-when it starts. It gives the same addresses, names, rules, and files the
-CNI plugins of earlier releases gave, so containers they attached keep
-their network across the upgrade and are released like any other.
+says `the container network runs in armada-node` when it starts. It gives
+the same addresses, names, rules, and files the CNI plugins of earlier
+releases gave, so containers they attached keep their network across the
+upgrade and are released like any other.
 
-The plugins are still in the runtime pack, deprecated, for one more
-release. To run a node's container network through them again, add this
-to its `agent.json` (`/var/lib/armada/agent.json`) and restart the agent:
-
-```json
-  "containerNetwork": "plugins"
-```
-
-```bash
-sudo systemctl restart armada-agent
-```
-
-Running containers keep their network either way. Such a node logs a
-warning when its agent starts and `armadad doctor` warns about it
-(`container-net`); remove the line and restart the agent to go back to
-armada-node. Any value other than `armada` or `plugins` is refused: the
-agent, `armadad runtime reset`, and doctor say so and name
-`agent.json`.
+The runtime pack carries no CNI plugins since the release after
+v0.1.0-beta.8. A node whose `agent.json` still says
+`"containerNetwork": "plugins"` runs armada-node all the same: its agent
+logs a warning when it starts and `armadad doctor` warns about it
+(`container-net`); remove the line. Any value other than `armada` or
+`plugins` is refused: the agent, `armadad runtime reset`, and doctor say
+so and name `agent.json`.
 
 ### The node's resolver
 

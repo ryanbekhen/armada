@@ -98,22 +98,6 @@
       ]
     },
     {
-      "name": "cni-plugins",
-      "version": "1.10.0",
-      "url": "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-linux-{arch}-v1.10.0.tgz",
-      "sha256": {
-        "amd64": "ce8603d6a1bd448efba5bd6dc44f38dce349f821aa57e1bb354b52628ebf1853",
-        "arm64": "4f25d7f136be368746185fba6557d799cf3e1890f7556d450744ea20d300d68c"
-      },
-      "files": {
-        "./bridge": "cni/bridge",
-        "./host-local": "cni/host-local",
-        "./loopback": "cni/loopback",
-        "./portmap": "cni/portmap",
-        "./firewall": "cni/firewall"
-      }
-    },
-    {
       "name": "tini",
       "version": "0.19.0",
       "url": "https://github.com/krallin/tini/releases/download/v0.19.0/tini-static-{arch}",

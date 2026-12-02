@@ -14,13 +14,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use armada_node::net::cni::bridge::Attached;
+use armada_node::net::cni::chain::Chain;
+use armada_node::net::cni::portmap::Mapping;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
-
-/// The result every stand-in plugin answers ADD with (NETNS replaced).
-pub const PLUGIN_RESULT: &str = r#"{"cniVersion":"1.0.0","interfaces":[{"name":"armada0","mac":"02:41:0a:79:00:01"},{"name":"veth1","mac":"aa:bb:cc:dd:ee:ff"},{"name":"eth0","mac":"0a:58:0a:79:00:05","sandbox":"NETNS"}],"ips":[{"interface":2,"address":"10.121.0.5/24","gateway":"10.121.0.1"}],"routes":[{"dst":"0.0.0.0/0"}],"dns":{}}"#;
 
 /// Writes an executable script.
 pub fn script(p: &Path, body: &str) {
@@ -29,40 +29,12 @@ pub fn script(p: &Path, body: &str) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Stand-in CNI plugins recording each call into log: a numbered file
-/// holding "PLUGIN COMMAND ID NETNS IFNAME PATH", then the input.
-pub fn cni_plugins(dir: &Path, log: &Path) {
-    fs::create_dir_all(log).unwrap();
-    let result = PLUGIN_RESULT.replace("NETNS", "%s");
-    for p in ["bridge", "portmap", "firewall", "loopback"] {
-        script(
-            &dir.join(p),
-            &format!(
-                r#"d={log}
-n=$(ls "$d" | wc -l)
-f="$d/$(printf %03d "$n")"
-{{ echo "$(basename "$0") $CNI_COMMAND $CNI_CONTAINERID $CNI_NETNS $CNI_IFNAME $CNI_PATH $CNI_ARGS"; cat; }} > "$f"
-if [ "$CNI_COMMAND" = ADD ]; then printf '{result}' "$CNI_NETNS"; fi"#,
-                log = log.display()
-            ),
-        );
-    }
-}
-
-/// The plugin calls recorded in log, in order: (head line, input).
-pub fn plugin_calls(log: &Path) -> Vec<(String, String)> {
-    let mut names: Vec<_> = fs::read_dir(log)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    names.sort();
-    names
-        .iter()
-        .map(|p| {
-            let t = fs::read_to_string(p).unwrap();
-            let (head, body) = t.split_once('\n').unwrap();
-            (head.to_string(), body.to_string())
-        })
+/// The container network calls a stand-in host saw, in order ("cni add
+/// ID NETNS PORTS", "cni del ID NETNS CACHED").
+pub fn cni_calls(host: &FakeHost) -> Vec<String> {
+    host.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("cni "))
         .collect()
 }
 
@@ -77,6 +49,8 @@ pub struct FakeHost {
     pub unknown_types: Mutex<Vec<String>>,
     /// Files' labels as set.
     pub file_labels: Mutex<BTreeMap<PathBuf, String>>,
+    /// What the chain's next ADD fails with.
+    pub cni_add_error: Mutex<Option<String>>,
 }
 
 impl FakeHost {
@@ -88,6 +62,7 @@ impl FakeHost {
             selinux: std::sync::atomic::AtomicBool::new(false),
             unknown_types: Mutex::new(Vec::new()),
             file_labels: Mutex::new(BTreeMap::new()),
+            cni_add_error: Mutex::new(None),
         }
     }
 
@@ -143,6 +118,45 @@ impl Host for FakeHost {
     }
     fn forget_connections(&self, addr: std::net::Ipv4Addr) -> Result<(), String> {
         self.note(format!("forget {addr}"));
+        Ok(())
+    }
+    /// Every container gets 10.121.0.5, as the chain gives the first one.
+    fn cni_add(
+        &self,
+        _chain: &Chain,
+        id: &str,
+        ifname: &str,
+        netns: &str,
+        maps: &[Mapping],
+    ) -> Result<Attached, String> {
+        let ports: Vec<String> = maps
+            .iter()
+            .map(|m| format!("{}:{}->{}", m.host_ip, m.host_port, m.container_port))
+            .collect();
+        self.note(format!("cni add {id} {netns} [{}]", ports.join(",")));
+        if let Some(e) = self.cni_add_error.lock().unwrap().take() {
+            return Err(e);
+        }
+        Ok(Attached {
+            bridge: ("armada0".into(), "02:41:0a:79:00:01".into()),
+            host: ("veth1".into(), "aa:bb:cc:dd:ee:ff".into()),
+            container: (ifname.into(), "0a:58:0a:79:00:05".into(), netns.into()),
+            address: std::net::Ipv4Addr::new(10, 121, 0, 5),
+            prefix: 24,
+            gateway: std::net::Ipv4Addr::new(10, 121, 0, 1),
+        })
+    }
+    fn cni_del(
+        &self,
+        _chain: &Chain,
+        id: &str,
+        _ifname: &str,
+        netns: &str,
+        _maps: &[Mapping],
+        cached: Option<(std::net::Ipv4Addr, u8)>,
+    ) -> Result<(), String> {
+        let cached = cached.map_or("none".to_string(), |(a, p)| format!("{a}/{p}"));
+        self.note(format!("cni del {id} {netns} {cached}"));
         Ok(())
     }
     fn mount_all(&self, _mounts: &[Mount], _target: &Path) -> Result<(), String> {
@@ -452,7 +466,6 @@ impl Lab {
         for p in ["armada-shim", "crun", "tini", "armada-log", "armada-node"] {
             script(&bin.join(p), "exit 0");
         }
-        cni_plugins(&bin.join("cni"), &root.join("cni-log"));
         let rootfs = root.join("rootfs");
         fs::create_dir_all(rootfs.join("etc")).unwrap();
         fs::write(
@@ -478,8 +491,6 @@ impl Lab {
         );
         let host = Arc::new(FakeHost::new(rootfs));
         let mut cfg = Config::new(root.join("data"), root.join("run"), Logger::discard());
-        // The stand-in plugins: what the agent gives the CNI plugins.
-        cfg.network_backend = cni::Backend::Plugins;
         cfg.host = host.clone();
         cfg.systemd_run = root.join("systemd-run").display().to_string();
         script(
@@ -643,20 +654,14 @@ async fn runs_lists_stops_and_removes_a_container() {
     );
     assert!(lab.data().join(format!("logs/history/{id}.meta")).exists());
 
-    // The plugins in order, the port only for portmap.
-    let calls = plugin_calls(&lab.root.join("cni-log"));
-    let heads: Vec<String> = calls
-        .iter()
-        .map(|(h, _)| h.split(' ').take(2).collect::<Vec<_>>().join(" "))
-        .collect();
-    assert_eq!(
-        heads,
-        ["bridge ADD", "portmap ADD", "firewall ADD", "loopback ADD"]
+    // The chain attached the namespace with the published port.
+    let calls = cni_calls(&lab.host);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(
+        calls[0].starts_with(&format!("cni add {id} "))
+            && calls[0].ends_with(&format!(":{hp}->8080]")),
+        "{calls:?}"
     );
-    let portmap: Value = serde_json::from_str(&calls[1].1).unwrap();
-    assert_eq!(portmap["runtimeConfig"]["portMappings"][0]["hostPort"], hp);
-    assert_eq!(portmap["prevResult"]["ips"][0]["address"], "10.121.0.5/24");
-    assert!(!calls[0].1.contains("prevResult"));
     assert!(
         lab.root
             .join(format!("run/cni/cache/results/armada-{id}-eth0"))
@@ -725,22 +730,12 @@ async fn runs_lists_stops_and_removes_a_container() {
     assert!(!files.exists());
     assert!(!lab.data().join("supervisor/containers").join(&id).exists());
     assert!(!lab.data().join("node/images/active").join(&id).exists());
-    let calls = plugin_calls(&lab.root.join("cni-log"));
-    let dels: Vec<String> = calls[4..]
-        .iter()
-        .map(|(h, _)| h.split(' ').take(3).collect::<Vec<_>>().join(" "))
-        .collect();
-    assert_eq!(
-        dels,
-        [
-            format!("loopback DEL {id}"),
-            format!("firewall DEL {id}"),
-            format!("portmap DEL {id}"),
-            format!("bridge DEL {id}"),
-        ]
+    // Released with the address its cached result holds.
+    let calls = cni_calls(&lab.host);
+    assert!(
+        calls[1].starts_with(&format!("cni del {id} ")) && calls[1].ends_with(" 10.121.0.5/24"),
+        "{calls:?}"
     );
-    let del: Value = serde_json::from_str(&calls[4].1).unwrap();
-    assert_eq!(del["prevResult"]["ips"][0]["address"], "10.121.0.5/24");
     assert!(
         !lab.root
             .join(format!("run/cni/cache/results/armada-{id}-eth0"))
@@ -919,11 +914,9 @@ async fn a_start_that_fails_is_undone() {
         lab.rt.run(&s).await.unwrap_err().to_string(),
         "container x: image missing:2: image docker.io/library/missing:2: not found"
     );
-    // A plugin that fails: the network is released and nothing is kept.
-    script(
-        &lab.data().join("runtime/current/bin/cni/firewall"),
-        "cat >/dev/null; [ \"$CNI_COMMAND\" = ADD ] && { echo '{\"code\":11,\"msg\":\"no table\",\"details\":\"x\"}'; exit 1; }; exit 0",
-    );
+    // A chain that fails: the network is released and nothing is kept.
+    *lab.host.cni_add_error.lock().unwrap() =
+        Some("plugin type=\"firewall\" failed (add): no table; x".into());
     let err = lab.rt.run(&web_spec()).await.unwrap_err().to_string();
     assert_eq!(
         err,
@@ -1029,7 +1022,7 @@ async fn runs_system_containers() {
     assert_eq!(rec["group"], id.as_str());
     assert_eq!(rec["labels"]["armada.runtime/kind"], "system");
     // No network of its own.
-    assert!(plugin_calls(&lab.root.join("cni-log")).is_empty());
+    assert!(cni_calls(&lab.host).is_empty());
     let cs = lab.rt.list(&l).await.unwrap();
     assert_eq!(
         (cs[0].id.as_str(), cs[0].state.as_str()),

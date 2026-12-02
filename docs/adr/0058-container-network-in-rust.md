@@ -1,6 +1,6 @@
 # 0058. The container network in Armada's own code
 
-- Status: Accepted (steps 1 to 4 done; step 5's upgrade passed)
+- Status: Accepted (done)
 - Date: 2026-11-28; accepted 2026-11-30
 
 ## Context
@@ -162,12 +162,20 @@ they are fixed by recordings, as etcd's behaviour fixes armada-kv's
    upgraded machine by machine under load, then every app rolled out
    under load, so armada-node released what the plugins attached; on
    every machine host-local's addresses, their rules, and the bridge's
-   veths agreed throughout (`test/e2e/upgrade.sh`). The plugins leave in
-   the release after the first one that warns about them
-   (`docs/compatibility.md`).
+   veths agreed throughout (`test/e2e/upgrade.sh`). v0.1.0-beta.8 warned
+   about the plugins (`docs/compatibility.md`); the release after it
+   drops them. Done: the pack, the notices, and `cni::Network`'s plugin
+   path are gone, armada-node's chain is the agent's only one (through
+   `host::Host`'s `cni_add` and `cni_del`, which the runtime's tests stand
+   in for), and the recorder became a check (`scripts/cni-check.sh`,
+   `agent/src/supervisor/cni_check.rs`): every case through the agent's
+   `cni::Network` against its recording, which nothing writes again. A
+   node whose `agent.json` still says `"containerNetwork": "plugins"` runs
+   armada-node all the same; its agent and doctor (`container-net`) say
+   to remove the line.
 
-Releases in between carry both, so a node can go back to the plugins
-until the release that drops them.
+Releases from v0.1.0-beta.8 back to step 4 carried both, so a node could
+go back to the plugins until the release that dropped them.
 
 ## Consequences
 

@@ -139,18 +139,18 @@ When something stable has to go:
 A security fix may break something sooner, when keeping it would leave
 clusters exposed; its release notes say so and why.
 
-Deprecated:
-
-- **The CNI plugins in the runtime pack**
-  ([ADR 0058](adr/0058-container-network-in-rust.md)): armada-node runs
-  every node's container network itself. `agent.json`'s
-  `"containerNetwork": "plugins"` runs a node through the plugins
-  meanwhile; the agent logs a warning and `armadad doctor` warns
-  (`container-net`) on such a node. The plugins and that value leave in a
-  later release; remove the line before then
-  ([operations guide](operations.md#the-container-network)).
+Deprecated: nothing at the moment.
 
 Removed:
+
+- **The CNI plugins in the runtime pack**
+  ([ADR 0058](adr/0058-container-network-in-rust.md)), deprecated in
+  v0.1.0-beta.8: armada-node runs every node's container network itself.
+  `agent.json`'s `"containerNetwork": "plugins"` no longer runs anything
+  else: such a node runs armada-node, and its agent logs and `armadad
+  doctor` warns (`container-net`) to remove the line. Containers the
+  plugins attached under an earlier release keep their network and are
+  released like any other.
 
 - **etcd** ([ADR 0057](adr/0057-state-store-in-rust.md)), deprecated in
   v0.1.0-beta.3: `armadad etcd`, `armada-etcd.service`, etcd and etcdutl

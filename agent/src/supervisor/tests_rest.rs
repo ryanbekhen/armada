@@ -649,21 +649,13 @@ esac"#,
     );
     let r: serde_json::Value = serde_json::from_slice(&fs::read(&req).unwrap()).unwrap();
     assert_eq!(r["netns"], path.display().to_string());
-    let calls: Vec<String> = super::tests::plugin_calls(&lab.root.join("cni-log"))
+    let calls: Vec<String> = super::tests::cni_calls(&lab.host)
         .into_iter()
-        .map(|(h, _)| h)
         .filter(|h| h.contains("sandbox-worker.dev"))
         .collect();
     // What an earlier try left is released first.
-    let kinds: Vec<&str> = calls
-        .iter()
-        .map(|c| c.split(' ').take(2).last().unwrap())
-        .collect();
-    assert_eq!(
-        kinds,
-        ["DEL", "DEL", "DEL", "DEL", "ADD", "ADD", "ADD", "ADD"],
-        "{calls:?}"
-    );
+    let kinds: Vec<&str> = calls.iter().map(|c| c.split(' ').nth(1).unwrap()).collect();
+    assert_eq!(kinds, ["del", "add"], "{calls:?}");
     lab.rt.remove_sandbox("worker.dev").await.unwrap();
     assert!(!path.exists());
     assert!(lab.rt.list_sandboxes().await.unwrap().is_empty());

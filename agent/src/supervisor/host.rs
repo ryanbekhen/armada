@@ -1,6 +1,7 @@
 //! What the supervisor runtime needs root or the kernel for, behind one
 //! narrow seam so the runtime's tests run without either: network
-//! namespaces, the bridge, connection tracking, mounts, AppArmor, SELinux's
+//! namespaces, the bridge, the container network's chain, connection
+//! tracking, mounts, AppArmor, SELinux's
 //! state, and free host ports. [`LinuxHost`] is the machine; the tests
 //! give a stand-in.
 
@@ -11,6 +12,9 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use armada_node::net::cni::bridge::Attached;
+use armada_node::net::cni::chain::Chain;
+use armada_node::net::cni::portmap::Mapping;
 use armada_node::net::netlink::{self, Msg, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, Socket};
 use armada_node::net::rtnl::{self, Handle, IfAddr};
 use armada_node::runtime::container::mount::{self, Mount};
@@ -36,6 +40,26 @@ pub trait Host: Send + Sync + 'static {
     /// Deletes the connection tracking entries any of whose addresses is
     /// addr.
     fn forget_connections(&self, addr: Ipv4Addr) -> Result<(), String>;
+    /// The chain's ADD of container id at netns (ADR 0058).
+    fn cni_add(
+        &self,
+        chain: &Chain,
+        id: &str,
+        ifname: &str,
+        netns: &str,
+        maps: &[Mapping],
+    ) -> Result<Attached, String>;
+    /// The chain's DEL of container id; netns is "" once the namespace is
+    /// gone, cached the address the cached result holds.
+    fn cni_del(
+        &self,
+        chain: &Chain,
+        id: &str,
+        ifname: &str,
+        netns: &str,
+        maps: &[Mapping],
+        cached: Option<(Ipv4Addr, u8)>,
+    ) -> Result<(), String>;
     /// Mounts a bundle's root filesystem, every mount in order.
     fn mount_all(&self, mounts: &[Mount], target: &Path) -> Result<(), String>;
     /// Unmounts everything on target, with the errno of a failure.
@@ -330,6 +354,29 @@ impl Host for LinuxHost {
 
     fn forget_connections(&self, addr: Ipv4Addr) -> Result<(), String> {
         forget_connections(addr)
+    }
+
+    fn cni_add(
+        &self,
+        chain: &Chain,
+        id: &str,
+        ifname: &str,
+        netns: &str,
+        maps: &[Mapping],
+    ) -> Result<Attached, String> {
+        chain.add(id, ifname, netns, maps)
+    }
+
+    fn cni_del(
+        &self,
+        chain: &Chain,
+        id: &str,
+        ifname: &str,
+        netns: &str,
+        maps: &[Mapping],
+        cached: Option<(Ipv4Addr, u8)>,
+    ) -> Result<(), String> {
+        chain.del(id, ifname, netns, maps, cached)
     }
 
     fn mount_all(&self, mounts: &[Mount], target: &Path) -> Result<(), String> {

@@ -1,6 +1,6 @@
 //! The container network's code against what the CNI plugins did
-//! (ADR 0058): every recording of node/tests/testdata/cni (written by
-//! scripts/cni-record.sh) replayed step by step.
+//! (ADR 0058): every recording of node/tests/testdata/cni (the pinned
+//! plugins' goldens, which nothing writes again) replayed step by step.
 //!
 //! host-local: each recorded setup and teardown given to
 //! `hostlocal::Store` on an empty directory, the address (or the error)
@@ -430,12 +430,13 @@ fn firewall_plugin(plugin: &str, cmd: &str, addr: Option<&str>) -> Result<(), St
     Err(v["msg"].as_str().unwrap_or("").to_string())
 }
 
-/// firewalld's backend against the pinned plugin on a machine whose
+/// firewalld's backend against the plugin it replaced on a machine whose
 /// firewalld runs (a lab VM, never devbox or a node in use): the same
 /// steps through both, the zone's sources and the filter table compared
 /// after each. ARMADA_NODE_FIREWALLD_TEST=1 and ARMADA_CNI_FIREWALL=<the
-/// pack's firewall plugin>, as root, with /run/netns/armada-fw (`ip netns
-/// add armada-fw`) for the plugin's CNI_NETNS.
+/// `firewall` program of the cni-plugins release testdata/cni/meta.json
+/// names, checked against its SHA-256>, as root, with /run/netns/armada-fw
+/// (`ip netns add armada-fw`) for the plugin's CNI_NETNS.
 #[test]
 fn firewalld_like_the_plugin() {
     let (Some(_), Ok(plugin)) = (

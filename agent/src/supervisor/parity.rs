@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::tests::{FakeHost, cni_plugins, plugin_calls};
+use super::tests::FakeHost;
 use super::*;
 
 fn golden(name: &str) -> Value {
@@ -42,14 +42,11 @@ async fn cni_as_recorded() {
     let want = golden("cni.json");
     let dir = root("cni");
     let r = dir.display().to_string();
-    let plugins = dir.join("data/runtime/current/bin/cni");
-    cni_plugins(&plugins, &dir.join("cni-log"));
     let host = Arc::new(FakeHost::new(dir.join("rootfs")));
     let net = cni::Network::new(
         cni::Prefix4::parse("10.121.0.0/24").unwrap(),
         1450,
         &dir.join("run/cni"),
-        plugins,
         dir.join("run/netns"),
         host.clone(),
         Logger::discard(),
@@ -70,20 +67,16 @@ async fn cni_as_recorded() {
     let got_cache_at = cache(&results.join(format!("armada-{id2}-eth0")), net.conf(), &r);
     let address = net.address(id2).unwrap();
     net.teardown(id2, "", None).await.unwrap();
-    let calls: Vec<Value> = plugin_calls(&dir.join("cni-log"))
-        .into_iter()
-        .map(|(h, i)| json!({"head": h.replace(&r, "ROOT"), "input": i.replace(&r, "ROOT")}))
-        .collect();
     let forgot: Vec<String> = host
         .calls()
         .iter()
         .filter_map(|c| c.strip_prefix("forget ").map(String::from))
         .collect();
     let got = json!({
-        "calls": calls, "cache": got_cache, "cacheAt": got_cache_at, "address": address,
+        "cache": got_cache, "cacheAt": got_cache_at, "address": address,
         "forgot": forgot, "released": !results.join(format!("armada-{id2}-eth0")).exists(),
     });
-    for k in ["calls", "cache", "cacheAt", "address", "forgot", "released"] {
+    for k in ["cache", "cacheAt", "address", "forgot", "released"] {
         assert_eq!(got[k], want[k], "{k}");
     }
     let _ = fs::remove_dir_all(&dir);
@@ -182,7 +175,6 @@ async fn containers_as_recorded() {
     }
     serve_shims(&dir.join("run/shim"), want["shims"].as_object().unwrap());
     let mut cfg = Config::new(dir.join("data"), dir.join("run"), Logger::discard());
-    cfg.network_backend = cni::Backend::Plugins;
     cfg.host = Arc::new(FakeHost::new(dir.join("rootfs")));
     let rt = Supervisor::new(cfg).unwrap();
 
