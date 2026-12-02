@@ -512,19 +512,13 @@ async fn run_agent(
     );
     scfg.subnet = ac.container_subnet.clone();
     scfg.mtu = mtu as u32;
-    scfg.network_backend = supervisor::cni::Backend::parse(&ac.container_network)
-        .map_err(|e| format!("{}: {e}", agentconfig::FILE_AGENT))?;
-    if scfg.network_backend == supervisor::cni::Backend::Armada {
-        log.info(
-            "the container network runs in armada-node, not the CNI plugins",
-            &[],
-        );
-    } else {
+    if ac.plugins_left()? {
         log.warn(
-            "the container network runs through the CNI plugins, which are deprecated: remove containerNetwork from agent.json",
+            "agent.json sets containerNetwork plugins, but the CNI plugins left the runtime pack: remove containerNetwork from agent.json",
             &[],
         );
     }
+    log.info("the container network runs in armada-node", &[]);
     let rt = Arc::new(Supervisor::new(scfg)?);
     let mut dns: Option<Arc<DnsProcess>> = None;
     let mut internal_ip = String::new();

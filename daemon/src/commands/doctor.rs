@@ -223,8 +223,7 @@ fn open_driver(
     );
     cfg.subnet = ac.container_subnet.clone();
     cfg.mtu = mtu as u32;
-    cfg.network_backend = supervisor::cni::Backend::parse(&ac.container_network)
-        .map_err(|e| format!("{FILE_AGENT}: {e}"))?;
+    ac.plugins_left()?;
     Supervisor::new(cfg).map(Some)
 }
 
@@ -1205,15 +1204,15 @@ fn check_runtime_pack(env: &Env) -> Option<Check> {
     })
 }
 
-/// A node still set to run its container network through the CNI plugins
-/// (ADR 0058), which are deprecated; nothing to say otherwise.
+/// A node whose agent.json still names the CNI plugins, which left the
+/// runtime pack (ADR 0058); nothing to say otherwise.
 fn check_container_network(ac: &AgentConfig) -> Option<Check> {
-    (ac.container_network == "plugins").then(|| {
+    (ac.plugins_left() == Ok(true)).then(|| {
         check(
             "container-net",
             WARN,
             format!(
-                "{FILE_AGENT} sets \"containerNetwork\": \"plugins\": the CNI plugins are deprecated and leave the runtime pack; remove the line and restart armada-agent to run the container network in armada-node"
+                "{FILE_AGENT} sets \"containerNetwork\": \"plugins\", but the CNI plugins left the runtime pack and the container network runs in armada-node: remove the line"
             ),
         )
     })
@@ -1289,7 +1288,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deprecated_container_network() {
+    fn container_network_left_to_the_plugins() {
         let mut ac = AgentConfig::default();
         assert!(check_container_network(&ac).is_none());
         ac.container_network = "armada".into();

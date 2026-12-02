@@ -17,8 +17,8 @@ its own, `armada_<version>_runtime-sources.tar.gz` (below).
 The `armada` and `armadad` binaries are Rust programs (ADR 0055; their
 crates are listed from "armada-node" on). Parts of their code are derived
 from other projects' code, listed with the crate that holds it
-(armada-spec, armada-store, armada-client below). The only Go programs
-releases carry are the CNI plugins of the runtime pack (below).
+(armada-spec, armada-store, armada-client below). Releases carry no Go
+programs.
 
 ## The runtime pack
 
@@ -29,12 +29,12 @@ SHA-256, and `armada-pack` (`pack/`, below) builds the pack from it.
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
 | crun | 1.31 | GPL-2.0-or-later | <https://github.com/containers/crun/tree/1.31>, and in every release's sources asset (`source/runtime/crun-1.31/`) |
-| cni-plugins | 1.10.0 | Apache-2.0 | <https://github.com/containernetworking/plugins/tree/v1.10.0> |
 | tini | 0.19.0 | MIT ([text](third_party/licenses/MIT-tini.txt)) | <https://github.com/krallin/tini/tree/v0.19.0> |
 
 The pack carries no etcd since the release after v0.1.0-beta.4: the
 control plane keeps its state in armada-kv, Armada's own store (ADR 0057,
-below).
+below). It carries no CNI plugins since the release after v0.1.0-beta.8:
+armada-node runs every node's container network (ADR 0058).
 
 ### crun
 
@@ -144,9 +144,6 @@ libocispec (crun's `libocispec/`, under its own license with a special
 exception for the parser it generates) and BLAKE3 (`src/libcrun/blake3`,
 CC0-1.0 or Apache-2.0); the nixpkgs revision is at
 <https://github.com/NixOS/nixpkgs/tree/1d060086d60cb76a40cf37109f979d88a5bd6396>.
-The CNI
-plugins are pure Go programs (`CGO_ENABLED=0` in their build information)
-and link no C library.
 
 Armada does not change these programs or libraries. You may replace any of
 them with your own build, for example with another version of an LGPL

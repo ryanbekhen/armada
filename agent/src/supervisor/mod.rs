@@ -16,7 +16,7 @@
 
 pub mod cni;
 #[cfg(test)]
-mod cni_record;
+mod cni_check;
 #[cfg(test)]
 mod conformance;
 pub mod exec;
@@ -101,8 +101,6 @@ pub struct Config {
     pub subnet: String,
     /// The bridge's and containers' MTU; 0 leaves the kernel's.
     pub mtu: u32,
-    /// Who does the container network's work (ADR 0058).
-    pub network_backend: cni::Backend,
     /// The runtime pack's programs; None for <data dir>/runtime/current/bin.
     pub bin_dir: Option<PathBuf>,
     /// systemd's programs; "" for systemd-run and systemctl.
@@ -123,7 +121,6 @@ impl Config {
             run_dir,
             subnet: String::new(),
             mtu: 0,
-            network_backend: cni::Backend::Armada,
             bin_dir: None,
             systemd_run: String::new(),
             systemctl: String::new(),
@@ -506,12 +503,10 @@ impl Supervisor {
             subnet,
             cfg.mtu,
             &cfg.run_dir.join("cni"),
-            bin.join("cni"),
             cfg.run_dir.join("netns"),
             cfg.host.clone(),
             cfg.log.clone(),
-        )?
-        .with_backend(cfg.network_backend);
+        )?;
         let logger = {
             let l = bin.join("armada-log");
             if fs::metadata(&l).is_ok_and(|m| m.is_file()) {

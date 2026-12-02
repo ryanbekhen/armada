@@ -18,7 +18,6 @@ use sha2::{Digest, Sha256};
 pub const BIN_CRUN: &str = "crun";
 pub const BIN_TINI: &str = "tini";
 pub const BIN_NODE: &str = "armada-node";
-pub const DIR_CNI: &str = "cni";
 
 const MANIFEST_NAME: &str = "MANIFEST.json";
 const INSTALL_LOCK: &str = ".install.lock";
@@ -344,7 +343,7 @@ fn getrandom(b: &mut [u8]) -> std::io::Result<()> {
 pub fn use_bin_dir(root: &Path, dir: &str) -> Result<(), String> {
     let abs = std::path::absolute(dir).map_err(|e| e.to_string())?;
     let abs = PathBuf::from(crate::gopath::clean(&abs.to_string_lossy()));
-    for n in [BIN_CRUN, BIN_TINI, DIR_CNI] {
+    for n in [BIN_CRUN, BIN_TINI] {
         let p = abs.join(n);
         if let Err(e) = fs::metadata(&p) {
             return Err(format!("runtime binaries: {}", path_err("stat", &p, &e)));
@@ -425,10 +424,10 @@ mod tests {
     fn installs_and_verifies() {
         let dir = std::env::temp_dir().join(format!("armadad-pack-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let p = pack(&[("crun", b"r"), ("cni/bridge", b"b")]);
+        let p = pack(&[("crun", b"r"), ("bin/x", b"b")]);
         let (bin, m) = install(&dir, &p).unwrap();
         assert_eq!(m.files.len(), 2);
-        assert_eq!(fs::read(bin.join("cni/bridge")).unwrap(), b"b");
+        assert_eq!(fs::read(bin.join("bin/x")).unwrap(), b"b");
         assert_eq!(installed_pack(&dir), pack_id(&p));
         // A damaged copy is extracted again.
         fs::write(dir.join(pack_id(&p)).join("bin/crun"), b"x").unwrap();
@@ -445,7 +444,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("armadad-bindir-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let bins = dir.join("bins");
-        fs::create_dir_all(bins.join(DIR_CNI)).unwrap();
+        fs::create_dir_all(&bins).unwrap();
         fs::write(bins.join(BIN_TINI), BIN_TINI).unwrap();
         let root = dir.join("runtime");
         assert_eq!(
