@@ -153,6 +153,9 @@ struct Inner {
     raft: Raft,
     ctx: Arc<PeerCtx>,
     stop: watch::Sender<bool>,
+    /// The member's own tasks, awaited by close so none still holds the
+    /// database when it returns.
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// The term in which this member, as the leader, last gave every lease
     /// its whole TTL again; None while it does not lead.
     leading: Mutex<Option<u64>>,
@@ -247,21 +250,29 @@ impl Node {
             raft,
             ctx,
             stop,
+            tasks: Mutex::new(Vec::new()),
             leading: Mutex::new(None),
         }));
         let weak = Arc::downgrade(&node.0);
-        tokio::spawn(follow_raft(weak.clone(), node.0.stop.subscribe()));
-        tokio::spawn(lease_clock(weak.clone(), node.0.stop.subscribe()));
-        tokio::spawn(compaction(weak.clone(), node.0.stop.subscribe()));
-        tokio::spawn(publish(weak, node.0.stop.subscribe()));
+        *node.0.tasks.lock().expect("not poisoned") = vec![
+            tokio::spawn(follow_raft(weak.clone(), node.0.stop.subscribe())),
+            tokio::spawn(lease_clock(weak.clone(), node.0.stop.subscribe())),
+            tokio::spawn(compaction(weak.clone(), node.0.stop.subscribe())),
+            tokio::spawn(publish(weak, node.0.stop.subscribe())),
+        ];
         Ok(node)
     }
 
-    /// Stops the member's tasks and Raft. The database closes once every
+    /// Stops the member's tasks and Raft, and waits for the tasks to end,
+    /// so none holds the member any more. The database closes once every
     /// clone is dropped.
     pub async fn close(&self) {
         let _ = self.0.stop.send(true);
         let _ = self.0.raft.shutdown().await;
+        let tasks = std::mem::take(&mut *self.0.tasks.lock().expect("not poisoned"));
+        for t in tasks {
+            let _ = t.await;
+        }
     }
 
     pub fn store(&self) -> &Arc<Store> {
