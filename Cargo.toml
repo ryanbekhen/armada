@@ -64,7 +64,7 @@ redb = "5"
 # Its consensus: Raft (leader election, log replication, learners, joint
 # membership changes, snapshots, ReadIndex), on tokio, with no serde: the
 # log and the peer messages are encoded by armada-kv itself.
-openraft = { version = "=0.10.1", default-features = false, features = ["tokio-rt"] }
+openraft = { version = "=0.10.2", default-features = false, features = ["tokio-rt"] }
 # The state machine reads openraft's stream of entries to apply.
 futures-util = { version = "0.3", default-features = false }
 
