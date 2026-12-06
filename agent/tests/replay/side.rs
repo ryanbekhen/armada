@@ -511,6 +511,9 @@ impl Side {
                 .collect::<Result<_, _>>()
                 .unwrap();
         let key = <rustls_pki_types::PrivateKeyDer<'static> as rustls_pki_types::pem::PemObject>::from_pem_slice(key.expose()).unwrap();
+        // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+        // having no post-quantum key exchange.
+        #[allow(deprecated)]
         let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

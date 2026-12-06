@@ -64,6 +64,9 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
 /// Handshakes in progress at once per listener; more wait to be accepted.
 const MAX_HANDSHAKES: usize = 256;
 
+// ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+// having no post-quantum key exchange.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

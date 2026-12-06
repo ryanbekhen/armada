@@ -188,6 +188,9 @@ fn client_with(
     cert: Option<(&[u8], &[u8])>,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Arc<rustls::ClientConfig> {
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -446,6 +449,9 @@ async fn connector_reaches_only_members() {
     // A TLS listener presenting cert, accepting any member's client
     // certificate (the server side is not under test here).
     async fn listener(ca: &Ca, cert: (Vec<u8>, Vec<u8>)) -> SocketAddr {
+        // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+        // having no post-quantum key exchange.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots

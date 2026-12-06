@@ -365,6 +365,9 @@ pub fn roots() -> RootCertStore {
 /// worded in the client's own texts.
 fn get(host: &str, path: &str) -> Result<Vec<u8>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("look for the latest release: {e}");
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

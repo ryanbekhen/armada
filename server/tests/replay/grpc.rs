@@ -16,6 +16,9 @@ use tonic::{Code, Status};
 /// A client's TLS: the CA as the only root, the client certificate when
 /// given (none for the join listener).
 pub fn tls(ca: &[u8], client: Option<(&[u8], &[u8])>) -> Result<rustls::ClientConfig, String> {
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     for c in CertificateDer::pem_slice_iter(ca).flatten() {

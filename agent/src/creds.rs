@@ -93,6 +93,9 @@ impl Credentials {
     /// Reads the node's CA, certificate, and key from dir, completing a
     /// renewal that was interrupted after writing both new files.
     pub fn load(dir: &Path, node: &str) -> Result<Credentials, String> {
+        // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+        // having no post-quantum key exchange.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         promote_pending(dir, &provider)?;
         let ca_pem = read_private(&dir.join(FILE_CA_CERT))?;
