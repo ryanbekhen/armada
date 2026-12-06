@@ -83,6 +83,9 @@ impl ResolvesClientCert for MemberCert {
 /// The TLS configuration of clientTLS: TLS 1.3 only, the member's CA, the
 /// member certificate per handshake, and HTTP/2.
 fn tls_config(dir: &Path) -> Result<rustls::ClientConfig> {
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let ca = std::fs::read(dir.join(FILE_CA)).map_err(|e| other!("{e}"))?;
     let mut roots = RootCertStore::empty();

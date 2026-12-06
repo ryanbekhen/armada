@@ -201,6 +201,9 @@ pub fn tls(conn: Conn, server_name: &[u8]) -> Option<Box<dyn Stream>> {
     // Unit tests trust their own CA; no build but `cargo test` has this.
     #[cfg(test)]
     tests::TEST_ROOTS.with(|r| roots.add_parsable_certificates(r.borrow().iter().cloned()));
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -333,6 +336,9 @@ oiJrPxb/jJb4IbqgD5Klo72Ucf06bhFJzrgPHzcxClmXAC+PIiVnmCJf
             .map(Result::unwrap)
             .collect();
         let key = PrivateKeyDer::from_pem_slice(KEY).unwrap();
+        // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+        // having no post-quantum key exchange.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

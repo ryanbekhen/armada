@@ -16,6 +16,9 @@ use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use tonic::transport::{Channel, Endpoint, Uri};
 
+// ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+// having no post-quantum key exchange.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

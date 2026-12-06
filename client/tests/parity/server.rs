@@ -528,6 +528,9 @@ impl Certs {
                 ..Default::default()
             })
             .unwrap();
+        // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+        // having no post-quantum key exchange.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = rustls::RootCertStore::empty();
         roots

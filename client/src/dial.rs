@@ -37,6 +37,9 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 /// pki.ClientTLS: TLS 1.3 only, the CA as the only root, the certificate
 /// and key, HTTP/2.
 pub fn client_tls(ca: &[u8], cert: &[u8], key: &[u8]) -> Result<rustls::ClientConfig, String> {
+    // ring's provider, as Armada's TLS uses ring only: rustls deprecates it for
+    // having no post-quantum key exchange.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut roots = RootCertStore::empty();
     let mut any = false;
