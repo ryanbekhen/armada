@@ -145,6 +145,9 @@ impl Default for Options {
     }
 }
 
+/// How long close waits for the store's other holders to end.
+const CLOSE_WAIT: Duration = Duration::from_secs(10);
+
 struct Inner {
     store: Arc<Store>,
     shared: Arc<Shared>,
@@ -272,6 +275,14 @@ impl Node {
         let tasks = std::mem::take(&mut *self.0.tasks.lock().expect("not poisoned"));
         for t in tasks {
             let _ = t.await;
+        }
+        // Raft's log and state machine hand the store to blocking tasks
+        // (applying entries, building and installing snapshots) that can end
+        // after shutdown returns: wait until this member holds the only
+        // reference, so the database closes with the last clone of it.
+        let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
+        while Arc::strong_count(&self.0.store) > 1 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
