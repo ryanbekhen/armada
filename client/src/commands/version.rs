@@ -1,6 +1,7 @@
 //! armada version: this build and the servers' versions.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use armada_proto::armada::v1::ListServersRequest;
 
@@ -97,6 +98,12 @@ fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
     }
 }
 
+/// How long asking the servers for their versions may take. The client
+/// dials the configured servers in order until one answers, and only the
+/// leader serves the API, so the release check's few seconds are too short
+/// when the leader comes last or the servers are reached through SSH.
+const SERVERS_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The control plane's versions, when it is reached.
 fn server_versions(ctx: &mut Ctx<'_>) -> Vec<String> {
     let Ok(mut admin) = ctx.admin() else {
@@ -104,7 +111,7 @@ fn server_versions(ctx: &mut Ctx<'_>) -> Vec<String> {
     };
     let resp = ctx.block_on(async {
         tokio::time::timeout(
-            release::CHECK_TIMEOUT,
+            SERVERS_TIMEOUT,
             admin.call(|mut c| async move { c.list_servers(ListServersRequest {}).await }),
         )
         .await
