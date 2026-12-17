@@ -41,6 +41,54 @@ use crate::sm::{Shared, StateMachine, ttl_duration};
 /// The database file in the member's directory.
 pub const DB_FILE: &str = "kv.db";
 
+/// The record, in the member's directory, that the member's cluster was
+/// superseded by one restored from its backup: a member that has it
+/// refuses to open, and the server it belongs to runs nothing more until
+/// it is wiped and joins the restored cluster again.
+pub const SUPERSEDED_FILE: &str = "superseded";
+
+/// Where a member reports what an operator needs to know (a member fenced,
+/// or a member of the cluster this one was restored from reaching it).
+pub type Notice = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// How often the restored member reports the same old member reaching it.
+const OLD_MEMBER_NOTICE_EVERY: Duration = Duration::from_secs(60);
+
+/// What a member in dir recorded when its cluster was superseded (crate::
+/// peer::PeerCtx::fence), or None.
+pub fn superseded(dir: &Path) -> Option<String> {
+    let p = dir.join(SUPERSEDED_FILE);
+    std::fs::symlink_metadata(&p).ok()?;
+    let text = std::fs::read(&p)
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default();
+    Some(if text.is_empty() {
+        "a member restored from a backup of its cluster answered it".to_string()
+    } else {
+        text
+    })
+}
+
+/// Writes the superseded record in dir (0600, through a temporary file
+/// renamed over it, synced with its directory).
+pub(crate) fn write_superseded(dir: &Path, why: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = dir.join(format!(".{SUPERSEDED_FILE}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(why.as_bytes())?;
+    f.write_all(b"\n")?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join(SUPERSEDED_FILE))?;
+    std::fs::File::open(dir)?.sync_all()
+}
+
 /// Entries in one AppendEntries at most (each at most a request).
 pub const MAX_PAYLOAD_ENTRIES: u64 = 64;
 
@@ -111,6 +159,9 @@ pub struct Options {
     /// How long a proposal or a linearizable read may take (etcd's request
     /// timeout).
     pub request_timeout: Duration,
+    /// Where the member reports a fence and old members reaching it
+    /// (none: nowhere).
+    pub notice: Option<Notice>,
 }
 
 impl std::fmt::Debug for Options {
@@ -125,6 +176,7 @@ impl std::fmt::Debug for Options {
             .field("timing", &self.timing)
             .field("connector", &self.connector.is_some())
             .field("request_timeout", &self.request_timeout)
+            .field("notice", &self.notice.is_some())
             .finish()
     }
 }
@@ -141,6 +193,7 @@ impl Default for Options {
             timing: Timing::default(),
             connector: None,
             request_timeout: Duration::from_secs(7),
+            notice: None,
         }
     }
 }
@@ -162,6 +215,9 @@ struct Inner {
     /// The term in which this member, as the leader, last gave every lease
     /// its whole TTL again; None while it does not lead.
     leading: Mutex<Option<u64>>,
+    /// When each member of the cluster this one was restored from (by
+    /// cluster and member) last reached it and was reported.
+    old_members: Mutex<BTreeMap<(u64, u64), Instant>>,
 }
 
 impl Drop for Inner {
@@ -209,6 +265,9 @@ impl Node {
     /// the lease clock, and the compaction are its tasks.
     pub async fn open(dir: &Path, opts: Options) -> Result<Node> {
         create_private_dir(dir)?;
+        if let Some(why) = superseded(dir) {
+            return Err(Error::Superseded(why));
+        }
         let store = Arc::new(Store::open(&dir.join(DB_FILE), opts.limits.clone())?);
         let logs = LogStore::new(store.clone());
         let pristine = logs
@@ -224,6 +283,9 @@ impl Node {
             peers,
             me: ids.member,
             cluster: ids.cluster,
+            dir: dir.to_path_buf(),
+            fenced: watch::channel(None).0,
+            notice: opts.notice.clone(),
         });
         let shared = Arc::new(Shared::new(&store)?);
         let sm = StateMachine::new(store.clone(), shared.clone());
@@ -255,9 +317,15 @@ impl Node {
             stop,
             tasks: Mutex::new(Vec::new()),
             leading: Mutex::new(None),
+            old_members: Mutex::new(BTreeMap::new()),
         }));
         let weak = Arc::downgrade(&node.0);
         *node.0.tasks.lock().expect("not poisoned") = vec![
+            tokio::spawn(fence(
+                weak.clone(),
+                node.0.stop.subscribe(),
+                node.0.ctx.fenced.subscribe(),
+            )),
             tokio::spawn(follow_raft(weak.clone(), node.0.stop.subscribe())),
             tokio::spawn(lease_clock(weak.clone(), node.0.stop.subscribe())),
             tokio::spawn(compaction(weak.clone(), node.0.stop.subscribe())),
@@ -301,6 +369,17 @@ impl Node {
     /// The member's ID (its Raft node ID).
     pub fn id(&self) -> u64 {
         self.0.ctx.me
+    }
+
+    /// Why the member stopped for good, once a member restored from a
+    /// backup of its cluster answered it ([`SUPERSEDED_FILE`]).
+    pub fn superseded(&self) -> Option<String> {
+        self.0.ctx.fenced.borrow().clone()
+    }
+
+    /// [`Node::superseded`] as it changes.
+    pub fn fenced(&self) -> watch::Receiver<Option<String>> {
+        self.0.ctx.fenced.subscribe()
     }
 
     /// The member's Raft, for its metrics.
@@ -412,7 +491,7 @@ impl Node {
                             .call(&url, req, self.0.opts.request_timeout)
                             .await?;
                         match reply.result {
-                            Some(PeerResult::Error(e)) => Err(e.into()),
+                            Some(PeerResult::Error(e)) => Err(self.0.ctx.refused(&url, e)),
                             Some(r) => Ok(r),
                             None => Err(Error::Unavailable("an empty answer".into())),
                         }
@@ -791,8 +870,8 @@ impl Node {
                 members: self.members(),
             }));
         }
-        if req.cluster != ids.cluster || req.to != ids.member {
-            return PeerReply::error(&wrong_member(req.cluster, req.to, ids));
+        if let Some(e) = self.check_sender(req.cluster, req.from, req.to, ids) {
+            return PeerReply::error(&e);
         }
         let Some(op) = req.op else {
             return PeerReply::error(&Error::Unimplemented("an empty request".into()));
@@ -827,8 +906,8 @@ impl Node {
         let ids = self.0.store.ids();
         let r = async {
             let (first, data) = crate::peer::read_chunks(s).await?;
-            if first.cluster != ids.cluster || first.to != ids.member {
-                return Err(wrong_member(first.cluster, first.to, ids));
+            if let Some(e) = self.check_sender(first.cluster, first.from, first.to, ids) {
+                return Err(e);
             }
             let meta: raft::SnapshotMeta = first.meta.unwrap_or_default().try_into()?;
             let vote: raft::Vote = first.vote.unwrap_or_default().into();
@@ -849,6 +928,34 @@ impl Node {
             Ok(r) => PeerReply::of(r),
             Err(e) => PeerReply::error(&e),
         }
+    }
+
+    /// Why a request from member `from` of `cluster` for member `to` is
+    /// refused, if it is. A request of another cluster can only come from
+    /// a member of the cluster this one was restored from (the CA is the
+    /// same, mutual TLS checked it): it is answered with
+    /// [`Error::OtherCluster`], which has the sender fence itself, and
+    /// reported at most once a minute per member. A request of this
+    /// cluster for another member (one replaced) keeps the old answer.
+    fn check_sender(&self, cluster: u64, from: u64, to: u64, ids: mvcc::Ids) -> Option<Error> {
+        if cluster != ids.cluster && cluster != 0 && ids.cluster != 0 {
+            let report = {
+                let mut seen = self.0.old_members.lock().expect("not poisoned");
+                let now = Instant::now();
+                seen.retain(|_, at| now.duration_since(*at) < OLD_MEMBER_NOTICE_EVERY);
+                seen.insert((cluster, from), now).is_none()
+            };
+            if report && let Some(n) = &self.0.opts.notice {
+                n(&format!(
+                    "armada-kv: member {from:x} of cluster {cluster:x}, the cluster this member was restored from, reached it; it is told its cluster is superseded and stops"
+                ));
+            }
+            return Some(Error::OtherCluster(ids.cluster));
+        }
+        if cluster != ids.cluster || to != ids.member {
+            return Some(wrong_member(cluster, to, ids));
+        }
+        None
     }
 
     /// Whether this member leads, and has given every lease its whole TTL
@@ -1007,6 +1114,26 @@ async fn seal_base(raft: &Raft, store: &Store) -> Result<()> {
         let _ = tokio::time::timeout(Duration::from_millis(200), m.changed()).await;
     }
     store.seal_base()
+}
+
+/// Stops the member once its cluster is superseded (crate::peer::PeerCtx::
+/// fence, which recorded it first): its tasks and its Raft, so it serves
+/// neither the client API (crate::service refuses every call) nor its
+/// peers. Never close() here: close awaits this task.
+async fn fence(
+    node: Weak<Inner>,
+    mut stop: watch::Receiver<bool>,
+    mut fenced: watch::Receiver<Option<String>>,
+) {
+    tokio::select! {
+        _ = stop.wait_for(|s| *s) => return,
+        r = fenced.wait_for(|f| f.is_some()) => if r.is_err() { return },
+    }
+    let Some(inner) = node.upgrade() else { return };
+    let _ = inner.stop.send(true);
+    let raft = inner.raft.clone();
+    drop(inner);
+    let _ = raft.shutdown().await;
 }
 
 async fn follow_raft(node: Weak<Inner>, mut stop: watch::Receiver<bool>) {

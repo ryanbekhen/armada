@@ -559,6 +559,7 @@ impl Maintenance for Api {
 /// The five services behind one tower service, by path.
 #[derive(Clone)]
 pub struct Dispatch {
+    node: Node,
     kv: KvServer<Api>,
     watch: WatchServer<Api>,
     lease: LeaseServer<Api>,
@@ -568,8 +569,9 @@ pub struct Dispatch {
 
 impl Dispatch {
     pub fn new(node: Node) -> Dispatch {
-        let api = Api(node);
+        let api = Api(node.clone());
         Dispatch {
+            node,
             kv: KvServer::new(api.clone())
                 .max_decoding_message_size(MAX_DECODING)
                 .max_encoding_message_size(usize::MAX),
@@ -593,6 +595,11 @@ impl tower::Service<http::Request<Body>> for Dispatch {
     }
 
     fn call(&mut self, req: http::Request<Body>) -> Self::Future {
+        // A member whose cluster was superseded answers nothing, not even
+        // a serializable read of its own key space.
+        if let Some(why) = self.node.superseded() {
+            return Box::pin(async move { Ok(crate::Error::Superseded(why).status().into_http()) });
+        }
         let path = req.uri().path().to_string();
         let svc = path
             .trim_start_matches('/')

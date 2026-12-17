@@ -141,6 +141,9 @@ pub struct Config {
     /// The peer URLs of the members a joining member asks for its ID
     /// (initial-cluster, its own left out).
     pub join: Vec<String>,
+    /// Where the member reports a fence and old members reaching it
+    /// (armada_kv::node::Notice; none: nowhere).
+    pub notice: Option<armada_kv::node::Notice>,
 }
 
 impl Config {
@@ -172,6 +175,7 @@ pub fn member_config(data_dir: &str) -> Config {
         peer_port: DEFAULT_PEER_PORT,
         ca: None,
         join: Vec::new(),
+        notice: None,
     };
     // A member on a loopback address and ports of its own (test hooks
     // only: the daemon's replays).
@@ -237,8 +241,11 @@ pub struct Member {
 }
 
 impl Member {
-    /// Waits for stop, or for a listener to fail (its error).
+    /// Waits for stop, for a listener to fail (its error), or for the
+    /// member to stop for good because its cluster was superseded
+    /// ([`crate::state::SUPERSEDED`]).
     pub async fn wait(&mut self, stop: &mut watch::Receiver<bool>) -> Result<(), String> {
+        let mut fenced = self.node.fenced();
         use std::future::Future;
         use std::pin::Pin;
         use std::task::Poll;
@@ -255,6 +262,10 @@ impl Member {
             tokio::select! {
                 _ = crate::stopped(stop) => None,
                 v = first => Some(v),
+                f = fenced.wait_for(|f| f.is_some()) => {
+                    let why = f.ok().and_then(|f| f.clone()).unwrap_or_default();
+                    return Err(format!("{}: {why}", crate::state::SUPERSEDED));
+                }
             }
         };
         let Some((i, r)) = ended else { return Ok(()) };
@@ -309,6 +320,9 @@ pub async fn start(cfg: &mut Config, fresh: Fresh) -> Result<Member, String> {
     cfg.dir = PathBuf::from(crate::gopath::clean(&abs.to_string_lossy()));
     let dir = cfg.dir.clone();
     armada_fsutil::mkdir_private(&dir).map_err(|e| e.to_string())?;
+    if let Some(why) = armada_kv::node::superseded(&dir) {
+        return Err(format!("{}: {why}", crate::state::SUPERSEDED));
+    }
     let existing = has_state(&dir);
     let start = if existing {
         // A member with state restarts from it; Start is not read.
@@ -334,6 +348,7 @@ pub async fn start(cfg: &mut Config, fresh: Fresh) -> Result<Member, String> {
         client_urls: vec![client_url.clone()],
         start,
         connector: Some(std::sync::Arc::new(connector)),
+        notice: cfg.notice.clone(),
         ..Options::default()
     };
     // The database first: it is locked while it is open, so a second
@@ -346,6 +361,7 @@ pub async fn start(cfg: &mut Config, fresh: Fresh) -> Result<Member, String> {
                 dir.display()
             )
         }
+        armada_kv::Error::Superseded(why) => format!("{}: {why}", crate::state::SUPERSEDED),
         e => e.to_string(),
     })?;
     let bound = async {

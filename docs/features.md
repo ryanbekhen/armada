@@ -149,7 +149,9 @@ Everything Armada does. The [guides](guides/README.md) show each in use, and the
   S3-compatible bucket on a schedule, deduplicated and encrypted with a key
   of yours, keeping the backups `--backup-keep` names; `armadad restore`
   brings one back from the bucket, or from an archive `armadad backup`
-  wrote.
+  wrote. Old servers that could not be stopped during a restore fence
+  themselves as soon as they reach the restored server, so the old
+  cluster never runs beside it.
 - **Rolling upgrades.** `armada version` and `armadad doctor` say when a
   newer release is out, and `sudo armadad upgrade` installs it, verified,
   on a machine. Upgrade servers, then nodes, one at a time while

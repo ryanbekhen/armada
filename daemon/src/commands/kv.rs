@@ -5,7 +5,9 @@
 //! another process holds the member's database, serves until SIGTERM or
 //! SIGINT, then stops in order. On a server that moved, it first removes
 //! what etcd left (crate::etcdleft). A server still on etcd is refused:
-//! this release runs no etcd.
+//! this release runs no etcd. A member whose cluster was superseded by one
+//! restored from its backup stops for good and is refused from then on
+//! (exit 78 both times, so the unit stays stopped; crate::state::SUPERSEDED).
 
 use std::path::Path;
 
@@ -31,12 +33,22 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
         let _ = writeln!(ctx.err, "{}", state::ETCD_SERVER);
         return Err(Error::Exit(EXIT_ON_ETCD));
     }
+    if let Some(why) = state::superseded(&data_dir) {
+        // A member restored from a backup of this server's cluster
+        // answered it (ADR 0057): it stays stopped, like a server on etcd.
+        let _ = writeln!(ctx.err, "{}: {why}", state::SUPERSEDED);
+        return Err(Error::Exit(state::EXIT_SUPERSEDED));
+    }
     let log = Logger::stderr(false);
     etcdleft::remove(&data_dir, &etcdleft::unit_dir(), &mut |s| log.info(s, &[]));
     let rt = crate::commands::server::runtime()?;
     let mut stop = signals::stop_on_signals();
-    rt.block_on(async {
+    let r = rt.block_on(async {
         let mut cfg = kvmember::kv_config(&data_dir)?;
+        let notice_log = log.clone();
+        cfg.notice = Some(std::sync::Arc::new(move |s: &str| {
+            notice_log.warn(s, &[("component", "kv".into())])
+        }));
         let mut m = kvmember::start(&mut cfg, Fresh::Refuse).await?;
         log.info(
             "armada-kv member serving",
@@ -47,12 +59,20 @@ pub fn run(ctx: &mut Ctx<'_>, _: &[String]) -> Result {
             ],
         );
         let r = m.wait(&mut stop).await;
+        let superseded = m.node.superseded().is_some();
         m.shutdown().await;
         match &r {
             Ok(()) => log.info("armada-kv member stopped", &[]),
             Err(e) => log.warn("armada-kv member failed", &[("err", e.clone())]),
         }
-        r
-    })
-    .map_err(Error::Msg)
+        r.map(|()| superseded)
+            .or_else(|e| if superseded { Ok(true) } else { Err(e) })
+    });
+    match r {
+        Ok(false) => Ok(()),
+        // Stopped for good: the unit is not restarted (exit 78), and the
+        // member refuses to start again.
+        Ok(true) => Err(Error::Exit(state::EXIT_SUPERSEDED)),
+        Err(e) => Err(Error::Msg(e)),
+    }
 }

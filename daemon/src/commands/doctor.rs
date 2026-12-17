@@ -247,7 +247,11 @@ async fn run_doctor(env: &Env) -> Vec<Check> {
     if let Some(c) = check_etcd(env) {
         out.push(c);
     }
-    if let Some(c) = check_kv(env).await {
+    if let Some(why) = crate::state::superseded(&env.data_dir) {
+        // Its member stopped for good: what the kv check would say of the
+        // stopped unit does not apply.
+        out.push(superseded_check(&why));
+    } else if let Some(c) = check_kv(env).await {
         out.push(c);
     }
     out.push(check_secrets_tmpfs(&env.secrets_dir));
@@ -902,6 +906,18 @@ pub fn etcd_check() -> Check {
     check("etcd", FAIL, crate::state::ETCD_SERVER)
 }
 
+/// What the superseded check says of a server whose armada-kv member
+/// stopped for good because a member restored from a backup of its cluster
+/// answered it (ADR 0057): why, and how to bring the server back. Other
+/// machines have nothing to check.
+pub fn superseded_check(why: &str) -> Check {
+    check(
+        "superseded",
+        FAIL,
+        format!("{}: {why}", crate::state::SUPERSEDED),
+    )
+}
+
 /// The armada-kv check (ADR 0057), on a server (its member's database,
 /// kv/kv.db): the unit, and (as root)
 /// the member's health. Its certificate is the certificates check's.
@@ -1377,6 +1393,21 @@ mod tests {
             c.detail.contains("upgrade it to v0.1.0-beta.4"),
             "{}",
             c.detail
+        );
+    }
+
+    #[test]
+    fn superseded_says_to_wipe_and_join() {
+        let c = superseded_check("the member at https://10.0.0.4:7446 is of cluster c2");
+        assert_eq!(c.name, "superseded");
+        assert_eq!(c.status, FAIL);
+        assert!(
+            c.detail
+                .contains("wipe this server and join it to the restored cluster again")
+        );
+        assert!(
+            c.detail
+                .ends_with(": the member at https://10.0.0.4:7446 is of cluster c2")
         );
     }
 

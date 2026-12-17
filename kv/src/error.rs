@@ -63,6 +63,15 @@ pub enum Error {
     Storage(String),
     /// A snapshot that is not one of the store's own.
     Snapshot(String),
+    /// A request of a member reached a member of another cluster under
+    /// the same CA (between members only): one restored from a backup of
+    /// the sender's cluster, which the sender's cluster is superseded by
+    /// (crate::node). Carries the receiver's cluster ID.
+    OtherCluster(u64),
+    /// This member stopped for good: a member restored from a backup of
+    /// its cluster answered it (crate::node::SUPERSEDED_FILE). Carries
+    /// what the member recorded.
+    Superseded(String),
 }
 
 impl Error {
@@ -94,6 +103,7 @@ impl Error {
                 Code::FailedPrecondition
             }
             Error::Storage(_) => Code::Internal,
+            Error::OtherCluster(_) | Error::Superseded(_) => Code::FailedPrecondition,
         };
         tonic::Status::new(code, self.to_string())
     }
@@ -130,6 +140,18 @@ impl fmt::Display for Error {
             Error::Unimplemented(what) => return write!(f, "armada-kv: {what} is not served"),
             Error::Storage(e) => return write!(f, "armada-kv: storage: {e}"),
             Error::Snapshot(e) => return write!(f, "armada-kv: snapshot: {e}"),
+            Error::OtherCluster(c) => {
+                return write!(
+                    f,
+                    "armada-kv: this member is of cluster {c:x}, restored from a backup of the sender's cluster"
+                );
+            }
+            Error::Superseded(e) => {
+                return write!(
+                    f,
+                    "armada-kv: this member's cluster was superseded by one restored from its backup: {e}"
+                );
+            }
         };
         f.write_str(s)
     }
@@ -168,6 +190,8 @@ impl Error {
             Error::PeerUrlExists => (24, ""),
             Error::NotLearner => (25, ""),
             Error::LearnerNotReady => (26, ""),
+            Error::OtherCluster(c) => return (27, format!("{c:x}")),
+            Error::Superseded(t) => (28, t.as_str()),
         };
         (n, t.to_string())
     }
@@ -201,6 +225,11 @@ impl Error {
             24 => Error::PeerUrlExists,
             25 => Error::NotLearner,
             26 => Error::LearnerNotReady,
+            27 => match u64::from_str_radix(&t, 16) {
+                Ok(c) => Error::OtherCluster(c),
+                Err(_) => Error::Unavailable(format!("a peer answered error 27: {t}")),
+            },
+            28 => Error::Superseded(t),
             n => Error::Unavailable(format!("a peer answered error {n}: {t}")),
         }
     }
@@ -232,10 +261,22 @@ mod tests {
             Error::Unimplemented("x".into()),
             Error::Unavailable("y".into()),
             Error::LearnerNotReady,
+            Error::OtherCluster(0x1234_abcd_0000_ffff),
+            Error::OtherCluster(u64::MAX),
+            Error::Superseded("why".into()),
         ] {
             let (n, t) = e.to_wire();
             assert_eq!(Error::from_wire(n, t), e);
         }
+        // A cluster ID that is not one stays a transport error.
+        assert!(matches!(
+            Error::from_wire(27, "zz".into()),
+            Error::Unavailable(_)
+        ));
+        assert_eq!(
+            Error::OtherCluster(1).status().code(),
+            tonic::Code::FailedPrecondition
+        );
 
         assert_eq!(
             Error::Unimplemented("KV.RangeStream".into())

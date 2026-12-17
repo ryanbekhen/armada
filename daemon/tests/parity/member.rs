@@ -40,6 +40,7 @@ impl Member {
             peer_port: ports.1,
             ca: Some(ca),
             join: Vec::new(),
+            notice: None,
         };
         let member = kvmember::start(&mut cfg, Fresh::New).await?;
         let client = Client::connect(&member.client_url, &member.dir).map_err(|e| e.to_string())?;

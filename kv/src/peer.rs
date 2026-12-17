@@ -340,11 +340,68 @@ fn unreachable_peer(url: &str, e: impl std::fmt::Display) -> Error {
 }
 
 /// What the Raft network needs of the member: who it is and how it
-/// reaches the others.
+/// reaches the others, and where it records that its cluster was
+/// superseded.
 pub(crate) struct PeerCtx {
     pub peers: Peers,
     pub me: u64,
     pub cluster: u64,
+    /// The member's directory, where the superseded record goes.
+    pub dir: PathBuf,
+    /// Why the member stopped for good, once a member restored from a
+    /// backup of its cluster answered it (crate::node fences on it).
+    pub fenced: tokio::sync::watch::Sender<Option<String>>,
+    pub notice: Option<crate::node::Notice>,
+}
+
+impl PeerCtx {
+    /// An error a member at url answered: a member of another cluster
+    /// under the same CA can only be one restored from a backup of this
+    /// member's cluster (the CA travels only through a join, which keeps
+    /// the cluster's ID, and through backups, whose restore makes a new
+    /// one), so this member's cluster is superseded and the member fences
+    /// itself (crate::node).
+    pub fn refused(&self, url: &str, e: WError) -> Error {
+        let e = Error::from(e);
+        if let Error::OtherCluster(other) = e {
+            self.fence(url, other);
+        }
+        e
+    }
+
+    /// Records, durably and once, that the member at url is of cluster
+    /// other, restored from a backup of this member's cluster, and has
+    /// the member stopped.
+    pub fn fence(&self, url: &str, other: u64) {
+        if self.fenced.borrow().is_some() {
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let why = format!(
+            "the member at {url} is of cluster {other:x}, restored from a backup of cluster {:x}, which this member {:x} was of (unix time {at})",
+            self.cluster, self.me
+        );
+        let written = crate::node::write_superseded(&self.dir, &why);
+        if let Some(n) = &self.notice {
+            n(&match &written {
+                Ok(()) => format!(
+                    "armada-kv: stopping for good, this member's cluster was superseded: {why}"
+                ),
+                Err(e) => format!(
+                    "armada-kv: stopping, this member's cluster was superseded: {why}; recording it failed: {e}"
+                ),
+            });
+        }
+        self.fenced.send_if_modified(|f| {
+            if f.is_some() {
+                return false;
+            }
+            *f = Some(why);
+            true
+        });
+    }
 }
 
 /// openraft's network: a client per member it replicates to.
@@ -391,7 +448,7 @@ impl Net {
         };
         let reply = self.ctx.peers.call(url, self.request(op), wait).await?;
         match reply.result {
-            Some(PeerResult::Error(e)) => Err(e.into()),
+            Some(PeerResult::Error(e)) => Err(self.ctx.refused(url, e)),
             Some(r) => Ok(r),
             None => Err(Error::Unavailable(format!("{url}: an empty answer"))),
         }
@@ -486,9 +543,10 @@ impl RaftNetworkV2<Tc> for Net {
             closed = cancel => return Err(StreamingError::Closed(closed)),
         };
         let unreach = |e: Error| StreamingError::Unreachable(Unreachable::new(&e));
+        let url = self.url.clone().unwrap_or_default();
         match reply.map_err(unreach)?.result {
             Some(PeerResult::Snapshot(v)) => Ok(SnapshotResponse::new(v.into())),
-            Some(PeerResult::Error(e)) => Err(unreach(e.into())),
+            Some(PeerResult::Error(e)) => Err(unreach(self.ctx.refused(&url, e))),
             _ => Err(unreach(unexpected())),
         }
     }
@@ -580,4 +638,59 @@ pub(crate) async fn read_chunks(
         data.extend_from_slice(&c.data);
     }
     Ok((first, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    /// The sender tells a member of another cluster from any other refusal
+    /// by the error's number, not its text.
+    #[test]
+    fn other_cluster_round_trips() {
+        for e in [
+            Error::OtherCluster(0xfeed_0000_0000_0001),
+            Error::Superseded("why".into()),
+        ] {
+            let bytes = PeerReply::error(&e).encode_to_vec();
+            let back = PeerReply::decode(bytes.as_slice()).unwrap();
+            match back.result {
+                Some(PeerResult::Error(w)) => assert_eq!(Error::from(w), e),
+                r => panic!("{r:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_member_of_another_cluster_fences_once() {
+        let dir = std::env::temp_dir().join(format!("armada-kv-fence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = PeerCtx {
+            peers: Peers::new(None),
+            me: 0xa,
+            cluster: 0xc1,
+            dir: dir.clone(),
+            fenced: tokio::sync::watch::channel(None).0,
+            notice: None,
+        };
+        // A member of the same cluster that is not the one meant: no fence.
+        let e = ctx.refused("unix://x", (&Error::MemberNotFound).into());
+        assert_eq!(e, Error::MemberNotFound);
+        assert!(ctx.fenced.borrow().is_none());
+        assert!(crate::node::superseded(&dir).is_none());
+        let e = ctx.refused("https://10.0.0.4:7446", (&Error::OtherCluster(0xc2)).into());
+        assert_eq!(e, Error::OtherCluster(0xc2));
+        let why = ctx.fenced.borrow().clone().unwrap();
+        assert!(why.starts_with("the member at https://10.0.0.4:7446 is of cluster c2, restored from a backup of cluster c1"), "{why}");
+        assert_eq!(crate::node::superseded(&dir).as_deref(), Some(why.as_str()));
+        ctx.refused("unix://y", (&Error::OtherCluster(0xc3)).into());
+        assert_eq!(
+            ctx.fenced.borrow().as_deref(),
+            Some(why.as_str()),
+            "recorded once"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

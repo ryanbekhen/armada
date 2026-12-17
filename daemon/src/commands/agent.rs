@@ -630,6 +630,13 @@ async fn run_agent(
         cfg.behind_nat = ac.behind_nat;
     }
     cfg.side = side;
+    // On a server, its armada-kv member's record of a superseded cluster
+    // (ADR 0057); a node-only machine never has one.
+    cfg.superseded_marker = Path::new(&data_dir)
+        .join(crate::agentconfig::DIR_KV)
+        .join(armada_kv::node::SUPERSEDED_FILE)
+        .to_string_lossy()
+        .into_owned();
     let agent = armada_agent::Agent::new(cfg, (*rt).clone());
     if let Some(d) = dns {
         // The resolver outlives the agent: armada-dns runs in a unit of
