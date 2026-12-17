@@ -18,17 +18,17 @@ use crate::runtime::{
 };
 
 /// Containers in memory, each with the OCI runtime set when it was run.
-struct Fake {
+pub(crate) struct Fake {
     clock: Arc<TestClock>,
     cs: Mutex<Vec<Container>>,
     /// "run REPLICA", "stop ID GRACE", and "remove ID", in order.
     calls: Mutex<Vec<String>>,
-    next: Mutex<String>,
+    pub(crate) next: Mutex<String>,
     n: AtomicU32,
 }
 
 impl Fake {
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
@@ -154,9 +154,9 @@ impl Proxy for FakeProxy {
     }
 }
 
-struct Lab {
+pub(crate) struct Lab {
     clock: Arc<TestClock>,
-    agent: Agent<Fake>,
+    pub(crate) agent: Agent<Fake>,
     proxy: Arc<FakeProxy>,
     /// Addresses whose checks fail (replicas never ready).
     bad: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -167,6 +167,11 @@ fn t0() -> SystemTime {
 }
 
 fn lab(with_proxy: bool) -> Lab {
+    lab_with(with_proxy, "")
+}
+
+/// A lab whose agent finds its server superseded once marker exists.
+pub(crate) fn lab_with(with_proxy: bool, marker: &str) -> Lab {
     let clock = Arc::new(TestClock::new(t0()));
     let bad: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
     let b = bad.clone();
@@ -191,6 +196,7 @@ fn lab(with_proxy: bool) -> Lab {
         check: Some(check),
         clock: clock.clone(),
         proxy: with_proxy.then(|| proxy.clone() as Arc<dyn Proxy>),
+        superseded_marker: marker.to_string(),
         ..Default::default()
     };
     let fake = Fake {
@@ -208,7 +214,7 @@ fn lab(with_proxy: bool) -> Lab {
     }
 }
 
-fn spec(id: &str, app: &str) -> pb::ReplicaSpec {
+pub(crate) fn spec(id: &str, app: &str) -> pb::ReplicaSpec {
     pb::ReplicaSpec {
         id: id.into(),
         app: app.into(),
@@ -220,11 +226,11 @@ fn spec(id: &str, app: &str) -> pb::ReplicaSpec {
 }
 
 impl Lab {
-    fn rt(&self) -> &Fake {
+    pub(crate) fn rt(&self) -> &Fake {
         self.agent.runtime()
     }
 
-    fn assign(&self, replicas: &[pb::ReplicaSpec]) {
+    pub(crate) fn assign(&self, replicas: &[pb::ReplicaSpec]) {
         self.assign_with(replicas, pb::ProxyConfig::default());
     }
 
@@ -249,7 +255,7 @@ impl Lab {
         v
     }
 
-    async fn pass(&self) -> pb::ReplicaReport {
+    pub(crate) async fn pass(&self) -> pb::ReplicaReport {
         let r = self.agent.reconcile().await.unwrap().unwrap();
         // The probes of new containers check once.
         tokio::time::sleep(Duration::from_millis(30)).await;

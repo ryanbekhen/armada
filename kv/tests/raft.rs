@@ -184,6 +184,12 @@ impl Cluster {
     /// Opens member i (again: a member with a database restarts from it)
     /// and serves its peer service.
     async fn open(&mut self, i: usize, start: Start) {
+        let opts = self.options(&self.names[i], start);
+        self.open_with(i, opts).await
+    }
+
+    /// Opens member i with opts, as open does.
+    async fn open_with(&mut self, i: usize, opts: Options) {
         let name = self.names[i].clone();
         std::fs::create_dir_all(self.dir.join(&name)).unwrap();
         let data = self.dir.join(&name).join("data");
@@ -191,7 +197,7 @@ impl Cluster {
         // The database of a member just stopped closes once its last
         // task lets go of it.
         let node = loop {
-            match Node::open(&data, self.options(&name, start.clone())).await {
+            match Node::open(&data, opts.clone()).await {
                 Ok(n) => break n,
                 Err(e) if Instant::now() < deadline && e.to_string().contains("holds") => {
                     tokio::time::sleep(Duration::from_millis(50)).await
@@ -880,5 +886,122 @@ async fn restored_key_space_reaches_new_members() {
     c.open(0, Start::New).await;
     caught_up(c.node(0), c.node(l)).await;
     assert_eq!(dump(c.node(0)), dump(c.node(l)));
+    c.stop().await;
+}
+
+/// A cluster restored from a backup onto one member's address (a new
+/// store with a new cluster ID, as `armadad restore` makes) while the other
+/// two members were out of reach and kept running: the old leader is told
+/// its cluster is superseded on its next message to that address and stops
+/// for good, recording it; the old follower, whose elections then reach
+/// the restored member, does the same. Neither opens again, and the
+/// restored member keeps serving and reports the old members.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restored_member_fences_the_old_cluster() {
+    let mut c = Cluster::start("fence", 3, fast()).await;
+    let leader = c.leader(&[0, 1, 2]).await;
+    retry(|| put(c.node(leader), "/armada/before", "1")).await;
+    let backup = c.node(leader).store().snapshot().unwrap();
+    let gone = (0..3).find(|&i| i != leader).unwrap();
+    let follower = (0..3).find(|&i| i != leader && i != gone).unwrap();
+    let old_cluster = c.node(leader).store().ids().cluster;
+
+    // The restore, at the address of the member that was gone.
+    c.kill(gone).await;
+    let data = c.dir.join(&c.names[gone]).join("data");
+    std::fs::remove_dir_all(&data).unwrap();
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&data)
+            .unwrap();
+    }
+    drop(
+        armada_kv::mvcc::Store::restore(
+            &backup,
+            &data.join(armada_kv::node::DB_FILE),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let notices: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut opts = c.options(&c.names[gone], Start::New);
+    let seen = notices.clone();
+    opts.notice = Some(Arc::new(move |s: &str| {
+        seen.lock().unwrap().push(s.to_string())
+    }));
+    c.open_with(gone, opts).await;
+    let restored = c.node(gone).store().ids().cluster;
+    assert_ne!(restored, old_cluster);
+
+    let fenced = |n: &Node| {
+        let mut f = n.fenced();
+        async move {
+            tokio::time::timeout(Duration::from_secs(15), f.wait_for(|f| f.is_some()))
+                .await
+                .expect("fenced in time")
+                .unwrap()
+                .clone()
+                .unwrap()
+        }
+    };
+    let why = fenced(c.node(leader)).await;
+    assert!(
+        why.contains(&format!(
+            "is of cluster {restored:x}, restored from a backup of cluster {old_cluster:x}"
+        )),
+        "{why}"
+    );
+    assert!(
+        c.node(follower).superseded().is_none(),
+        "the follower learns it from its own elections"
+    );
+    let why_follower = fenced(c.node(follower)).await;
+    assert!(why_follower.contains(&format!("is of cluster {restored:x}")));
+
+    // Stopped: no writes, no reads through the old members.
+    for i in [leader, follower] {
+        assert!(
+            c.node(i)
+                .propose(put_cmd("/armada/old", "x", 0))
+                .await
+                .is_err()
+        );
+        assert!(c.node(i).linearize().await.is_err());
+    }
+    // The restored member serves, and said who reached it.
+    retry(|| put(c.node(gone), "/armada/after", "1")).await;
+    let (_, v) = retry(|| get(c.node(gone), "/armada/before")).await;
+    assert_eq!(v.as_deref(), Some("1"));
+    assert!(c.node(gone).superseded().is_none());
+    assert!(
+        notices.lock().unwrap().iter().any(|n| n.contains(&format!(
+            "of cluster {old_cluster:x}, the cluster this member was restored from, reached it"
+        ))),
+        "{:?}",
+        notices.lock().unwrap()
+    );
+
+    // Recorded on disk: neither old member opens again.
+    for i in [leader, follower] {
+        c.kill(i).await;
+        let dir = c.dir.join(&c.names[i]).join("data");
+        assert!(armada_kv::node::superseded(&dir).is_some());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match Node::open(&dir, c.options(&c.names[i], Start::New)).await {
+                Err(Error::Superseded(w)) => {
+                    assert!(w.contains(&format!("cluster {restored:x}")), "{w}");
+                    break;
+                }
+                Err(e) if Instant::now() < deadline && e.to_string().contains("holds") => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                Err(e) => panic!("{e}"),
+                Ok(_) => panic!("a superseded member opened"),
+            }
+        }
+    }
     c.stop().await;
 }

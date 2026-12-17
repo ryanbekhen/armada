@@ -375,6 +375,12 @@ impl<R: Runtime> Inner<R> {
         let mut t = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         let mut last_prune = tokio::time::Instant::now();
         let mut last_log_prune: Option<tokio::time::Instant> = None;
+        // A superseded server stops its replicas at once, not a resync
+        // later (crate::superseded).
+        if let Err(e) = self.stop_superseded().await {
+            self.log
+                .error("reconcile failed", &[("err", e.to_string())]);
+        }
         loop {
             tokio::select! {
                 _ = t.tick() => {}

@@ -727,6 +727,8 @@ async fn serve(
 ) -> std::result::Result<(), String> {
     // This release runs no etcd (ADR 0057).
     state::check_not_etcd(&data_dir)?;
+    // Its member stopped for good: a restored cluster superseded it.
+    state::check_not_superseded(&data_dir)?;
     // A mesh server's armada-kv member and API listen on its mesh address,
     // which exists once the tunnel is up (ADR 0049).
     let ac = match agentconfig::load(&data_dir) {

@@ -354,8 +354,12 @@ certificate is issued for it. Most providers let you choose the private IP
 of a new machine or move a reserved one; moving a server to a different IP
 is not supported in v0.1.
 
-1. Make sure every old control plane server is stopped for good. A
-   restored server must never run next to servers of the old cluster.
+1. Stop every old control plane server for good where you can
+   (`sudo systemctl disable --now armada-server armada-kv armada-agent`).
+   A restored server must never run next to servers of the old cluster.
+   Old servers you cannot reach now (a provider outage) fence themselves
+   once they come back and reach the restored server over the private
+   network: see [old servers that come back](#old-servers-that-come-back).
 2. Install Armada (see the [quickstart](quickstart.md)) and run
    `armadad doctor`.
 3. Restore into an empty data directory:
@@ -399,6 +403,32 @@ is not supported in v0.1.
    armada server delete server2
    armada node delete server2 --force
    ```
+
+### Old servers that come back
+
+The restored server forms a new armada-kv cluster. An old server that was
+out of reach during the restore, and comes back while others of its
+cluster do too, could elect a leader of the old cluster and run the old
+state beside the restored one. Instead, as soon as an old server's
+armada-kv member reaches the restored server (it does at the same private
+IP and port 7446, which the restore requires), it is told its cluster was
+superseded, records that in `/var/lib/armada/kv/superseded`, and stops for
+good; the other old servers follow from their own elections. On such a
+server:
+
+- `armada-kv` stops and stays stopped; it refuses to start again, and
+  `armada-server` does too.
+- The agent stops every replica and job attempt the machine ran and
+  starts nothing more.
+- `journalctl -u armada-kv` says `stopping for good, this member's cluster
+  was superseded`, the restored server's journal that a member of the
+  cluster it was restored from reached it, and `armadad doctor` fails its
+  `superseded` check.
+
+Do not block the old servers' traffic to the restored one with a firewall:
+it is what lets them fence themselves. Stop them anyway as soon as you can
+reach them, and in any case delete them from the restored cluster, [wipe
+them](#wiping-a-machine), and join them again (step 6 above).
 
 Everything that changed after the backup is gone:
 

@@ -264,8 +264,18 @@ latest backup onto a machine with **the same private IP** as the server the
 backup was taken on (nodes connect to that address, and the server
 certificate is issued for it):
 
-1. Make sure every old control plane server is stopped for good. A
-   restored server must never run next to servers of the old cluster.
+1. Stop every old control plane server for good where you can
+   (`sudo systemctl disable --now armada-server armada-kv armada-agent`).
+   A restored server must never run next to servers of the old cluster.
+   An old server you cannot reach now fences itself once it comes back
+   and reaches the restored server over the private network: its
+   armada-kv stops for good, its agent stops every replica, and
+   `armadad doctor` there fails its `superseded` check
+   (`journalctl -u armada-kv` says why). Do not firewall the old servers
+   off from the restored one: that keeps them from learning it. Stop them
+   as soon as you can reach them anyway, then wipe and join them as in
+   step 5. See
+   [old servers that come back](../operations.md#old-servers-that-come-back).
 2. Install Armada on the new machine ([quickstart](../quickstart.md)) and
    run `armadad doctor`.
 3. Restore the latest backup from the bucket into an empty data

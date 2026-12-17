@@ -46,6 +46,7 @@ pub mod runtime;
 pub mod session;
 pub mod side;
 pub mod spec;
+pub mod superseded;
 pub mod supervisor;
 pub mod usage;
 pub mod wake;

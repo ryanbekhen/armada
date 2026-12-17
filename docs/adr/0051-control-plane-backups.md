@@ -112,6 +112,11 @@ armada cluster set --backup none
   its name.
 - The flag names are those of `armada cluster set`, so the same two files
   serve both.
+- The restored server forms a new armada-kv cluster with a new ID. Old
+  servers that could not be stopped fence themselves as soon as they reach
+  it: their armada-kv members stop for good and record it, and their
+  agents stop every replica (ADR 0057, "Members superseded by a
+  restore"). They are wiped and joined again like any removed server.
 
 ### Compatibility
 

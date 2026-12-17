@@ -110,6 +110,11 @@ pub struct Config {
     pub clock: Arc<dyn Clock>,
     /// The sessions and loops beside the reconcile pass.
     pub side: crate::side::SideConfig,
+    /// On a server, the record its armada-kv member writes when its
+    /// cluster is superseded by one restored from its backup
+    /// (`<data dir>/kv/superseded`): once it exists the agent runs
+    /// nothing (crate::superseded). Empty on node-only machines.
+    pub superseded_marker: String,
 }
 
 impl Default for Config {
@@ -143,6 +148,7 @@ impl Default for Config {
             version: env!("CARGO_PKG_VERSION").to_string(),
             clock: Arc::new(SystemClock),
             side: crate::side::SideConfig::default(),
+            superseded_marker: String::new(),
         }
     }
 }
@@ -199,6 +205,8 @@ pub(crate) struct State {
     /// Containers runc created, ended and created again on crun (ADR
     /// 0056).
     pub runc: crate::runcleft::RuncLeft,
+    /// Whether the agent said its server is superseded (crate::superseded).
+    pub superseded_logged: bool,
 }
 
 /// The stream of the current session, if one is open.
@@ -508,6 +516,11 @@ impl<R: Runtime> Inner<R> {
 
     pub(crate) async fn reconcile(self: &Arc<Self>) -> runtime::Result<Option<pb::ReplicaReport>> {
         let _g = self.reconcile_mu.lock().await;
+        // A server whose cluster a restored one superseded runs nothing
+        // (ADR 0057), assigned or not.
+        if self.stop_superseded().await? {
+            return Ok(None);
+        }
         let Some(desired) = lock(&self.st).desired.clone() else {
             return Ok(None);
         };

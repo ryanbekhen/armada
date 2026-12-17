@@ -256,6 +256,59 @@ working. The vendored etcd protos stay as they are (`make proto` no
 longer fetches etcd's API module), and ports 2379 and 2380 stay reserved
 through N+1.
 
+### Members superseded by a restore
+
+A restore (`armadad restore`, ADR 0051) writes a new store of one member
+with new member and cluster IDs, on a machine with the private IP of the
+server the backup was taken on, so at that server's peer URL. Servers of
+the old cluster that were out of reach during the restore, and so could
+not be stopped, would otherwise come back as a majority of the old
+membership, elect a leader, and run the old state beside the restored
+one, their agents with it. They fence themselves instead:
+
+- A peer request names the cluster and the member it is for. A member
+  that receives one naming another cluster answers with a typed error
+  (`OtherCluster`, carrying its own cluster ID as a number in the peer
+  reply, never parsed from text). The peer listener has already checked
+  the caller's `etcd:member` certificate of the cluster CA, and the CA
+  reaches a machine only through `armadad server join`, which keeps the
+  cluster ID, or through a backup, whose restore makes a new one: a
+  member of another cluster under the same CA can only be one restored
+  from a backup of the sender's cluster. A request of the same cluster
+  for another member (one replaced) keeps the old answer, and member list
+  requests stay unchecked. The restored member logs that a member of the
+  cluster it was restored from reached it, at most once a minute per
+  member.
+- A member whose Raft messages (AppendEntries, votes, pre-votes,
+  snapshots) or forwarded calls get that answer from a member of its own
+  membership records it in `kv/superseded` (0600, written through a
+  temporary file renamed over it, synced), logs one line naming the peer
+  URL and both cluster IDs, and stops: its Raft and its tasks end, and it
+  answers no client or peer call. `armadad kv` then exits 78, so
+  `armada-kv.service` stays stopped, and refuses to start while the
+  record exists (exit 78, "this server's armada-kv member stopped for
+  good: the control plane was restored from a backup on another server,
+  ..."), as do `Node::open`, `armadad server`, the backups, and the
+  commands that open the member in process. doctor fails its
+  `superseded` check with the same text, and the agent of such a server
+  stops every app replica and job attempt it runs, starts nothing, and
+  logs why once (system containers wait for `armadad runtime reset`).
+  Node-only machines have no member and are not affected.
+- The old leader learns it on its next heartbeat to the restored address;
+  the old followers, once it stops, from their own elections, whose
+  pre-votes reach the restored member, so each member fences itself on
+  its own. The old servers need to reach the restored one over the
+  private network for this: a firewall between them only delays it.
+- The only way back is the one a removed server takes: wipe the machine
+  and join it to the restored cluster again. The record is never removed
+  by Armada.
+
+A restored member never sends to an old one: its membership starts with
+itself alone, and servers join it from wiped machines. Fencing needs the
+restored server at an old server's peer URL, which a restore already
+requires (the same private IP); a cluster restored at another address is
+not found by the old servers, which must then be stopped by hand.
+
 ### Testing
 
 - `store/tests/replay.rs` replays the store's recorded behaviour against
@@ -270,7 +323,9 @@ through N+1.
   every step of a write, a partitioned leader, a member restarted from
   every point of its log, clock jumps against lease expiry; each checks
   that every acknowledged write survives and no read sees a revision go
-  back.
+  back. A store restored at one member's peer URL while the other two
+  run: the old leader, then the old follower, fence themselves, keep the
+  record, and refuse to open again (`kv/tests/raft.rs`).
 - The move in process (`server/tests/replay/statemove.rs`): one server
   and three on the pinned etcd moved to armada-kv members in the test's
   process with the key spaces equal, a member that does not join leaving

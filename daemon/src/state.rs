@@ -26,6 +26,31 @@ use crate::{kvmember, pack};
 /// state, by `armadad upgrade`, and by doctor (ADR 0057).
 pub const ETCD_SERVER: &str = "this server keeps its state in etcd, which this release does not run: upgrade it to v0.1.0-beta.4 and let the state move to armada-kv first";
 
+/// What a server whose armada-kv member stopped for good is told: a member
+/// restored from a backup of its cluster answered it, so its cluster is
+/// superseded (ADR 0057). By `armadad kv` (which exits [`EXIT_SUPERSEDED`]
+/// so its unit stays stopped), `armadad server`, `armadad backup`, and
+/// doctor.
+pub const SUPERSEDED: &str = "this server's armada-kv member stopped for good: the control plane was restored from a backup on another server, so this server's cluster is superseded; wipe this server and join it to the restored cluster again (armada server join-token there, then sudo armadad server join here)";
+
+/// What `armadad kv` exits with on a superseded server (EX_CONFIG, as on
+/// a server still on etcd): the unit stays stopped.
+pub const EXIT_SUPERSEDED: i32 = crate::kvmember::EXIT_ON_ETCD;
+
+/// What data_dir's member recorded when its cluster was superseded, or
+/// None (a node-only machine, or a server in its cluster).
+pub fn superseded(data_dir: &str) -> Option<String> {
+    armada_kv::node::superseded(&Path::new(data_dir).join(DIR_KV))
+}
+
+/// An error when data_dir's server is superseded.
+pub fn check_not_superseded(data_dir: &str) -> Result<(), String> {
+    match superseded(data_dir) {
+        Some(why) => Err(format!("{SUPERSEDED}: {why}")),
+        None => Ok(()),
+    }
+}
+
 /// Whether data_dir is a server's that still keeps the state in etcd: it
 /// has etcd's member directory and no armada-kv member. A node-only
 /// machine has neither.
@@ -47,6 +72,7 @@ pub fn check_not_etcd(data_dir: &str) -> Result<(), String> {
 /// (whose certificate the client presents).
 pub fn endpoint(data_dir: &str) -> Result<(String, String, PathBuf), String> {
     check_not_etcd(data_dir)?;
+    check_not_superseded(data_dir)?;
     let cfg = kvmember::kv_config(data_dir)?;
     match (cfg.client_url(), cfg.peer_url()) {
         (Some(c), Some(p)) => Ok((c, p, cfg.dir)),

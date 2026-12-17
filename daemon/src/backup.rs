@@ -122,6 +122,7 @@ pub async fn prepare(data_dir: &str, c: &Client) -> Result<Staged, String> {
     // armada-kv's snapshot (ADR 0057), checked in a scratch member in this
     // process.
     state::check_not_etcd(data_dir)?;
+    state::check_not_superseded(data_dir)?;
     check_private(dd)?;
     for name in &REQUIRED[1..] {
         let p = join(dd, name);

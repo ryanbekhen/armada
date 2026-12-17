@@ -443,4 +443,4 @@ impl<R: Runtime> Inner<R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
