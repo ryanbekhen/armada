@@ -28,7 +28,7 @@ SHA-256, and `armada-pack` (`pack/`, below) builds the pack from it.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
-| crun | 1.31 | GPL-2.0-or-later | <https://github.com/containers/crun/tree/1.31>, and in every release's sources asset (`source/runtime/crun-1.31/`) |
+| crun | 1.32 | GPL-2.0-or-later | <https://github.com/containers/crun/tree/1.32>, and in every release's sources asset (`source/runtime/crun-1.32/`) |
 | tini | 0.19.0 | MIT ([text](third_party/licenses/MIT-tini.txt)) | <https://github.com/krallin/tini/tree/v0.19.0> |
 
 The pack carries no etcd since the release after v0.1.0-beta.4: the
@@ -40,7 +40,7 @@ armada-node runs every node's container network (ADR 0058).
 
 crun runs every container (ADR 0056). The pack holds
 crun's own static release build without systemd support
-(`crun-1.31-linux-<arch>-disable-systemd`), unchanged. crun is under the
+(`crun-1.32-linux-<arch>-disable-systemd`), unchanged. crun is under the
 [GNU General Public License 2.0 or later](third_party/licenses/GPL-2.0.txt);
 its library part, libcrun, under the GNU Lesser General Public License 2.1
 or later. Armada uses crun only by running it as a separate program (with
@@ -62,10 +62,10 @@ beside the archives (`checksums.txt` lists its SHA-256, and cosign signs
 it the pack) carry `licenses/runtime/SOURCES.txt` instead, naming the
 asset and every file in it. It holds, under `source/runtime/`:
 
-- `crun-1.31/crun-1.31.tar.gz`, crun's release source tarball (SHA-256
-  `17d04ba159fada1f1300a36b8afe869afb38bf1bbda28da052e83bb4bee20108`),
-- `crun-1.31/build/`: `flake.nix`, `flake.lock`, and `nix/derivation.nix`
-  and `nix/static.nix` of crun's tag 1.31, the scripts its static release
+- `crun-1.32/crun-1.32.tar.gz`, crun's release source tarball (SHA-256
+  `7ee9404fddd0def1ad6d2e9de9db0e0afb998a14919d9320447122611386b2bb`),
+- `crun-1.32/build/`: `flake.nix`, `flake.lock`, and `nix/derivation.nix`
+  and `nix/static.nix` of crun's tag 1.32, the scripts its static release
   programs are built with (`flake.lock` pins the nixpkgs revision
   `1d060086d60cb76a40cf37109f979d88a5bd6396`, which builds crun's
   libraries below),
@@ -78,7 +78,7 @@ asset and every file in it. It holds, under `source/runtime/`:
   source package that built it),
 - `SOURCES.txt`, each file with its SHA-256 and address.
 
-`licenses/runtime/crun@1.31/` in the full Linux archives holds crun's
+`licenses/runtime/crun@1.32/` in the full Linux archives holds crun's
 `COPYING` (GPL 2.0) and `COPYING.libcrun` (LGPL 2.1), and
 `third_party/licenses/` the libraries' license texts. `pack/lock.json`
 pins every file by SHA-256, as it pins the programs (`linked` names what
